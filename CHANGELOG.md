@@ -6,6 +6,8 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
 
 ## [Unreleased]
 
+## [1.39.0] - 2026-12-25
+
 **After upgrading, do this once in every existing project:**
 
 1. Run `badi update`. The hook-side fixes below only reach a project that way,

@@ -6,6 +6,8 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
 
 ## [Unreleased]
 
+## [1.39.0] - 2026-12-25
+
 **Yukseltmeden sonra, var olan her projede bir kez yapilacaklar:**
 
 1. `badi update` calistirin. Asagidaki hook tarafi duzeltmeleri bir projeye
