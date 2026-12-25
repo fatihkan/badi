@@ -12,10 +12,18 @@ const CLI = resolve(__dirname, "..", "bin", "badi.js");
 function run(args = [], opts = {}) {
 	try {
 		return {
-			stdout: execFileSync("node", [CLI, ...args], {
+			stdout: execFileSync(process.execPath, [CLI, ...args], {
 				encoding: "utf-8",
 				timeout: 10000,
 				cwd: opts.cwd,
+				env: {
+					PATH: join(tmp, "empty-path"),
+					HOME: tmp,
+					USERPROFILE: tmp,
+					XDG_CONFIG_HOME: join(tmp, ".config"),
+					BADI_STATE_HOME: join(tmp, "state"),
+					BADI_NO_UPDATE_NOTIFIER: "1",
+				},
 			}),
 			code: 0,
 		};

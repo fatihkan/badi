@@ -20,7 +20,7 @@ process.on("unhandledRejection", _badiFailSafe);
 // To enable:  badi skills auto on
 // To disable: badi skills auto off
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -45,16 +45,50 @@ const hasSkills = existsSync(skillsVault);
 const hasCommands = existsSync(commandsVault);
 if (!hasSkills && !hasCommands) process.exit(0);
 
+/** What `git ls-files` answers in the project root: exit code and output. */
+function lsFiles(...args) {
+	const r = spawnSync("git", ["ls-files", ...args], {
+		cwd: root,
+		encoding: "utf-8",
+		stdio: ["ignore", "pipe", "ignore"],
+		timeout: 4000,
+	});
+	return { code: r.status, out: r.stdout ?? "" };
+}
+
+/**
+ * True only for a file that exists and that git says it does not track: one
+ * the user installed here. A tracked one came with the repository, and running
+ * it would run the repository's code because a prompt was typed.
+ */
+function isLocalInstall(name) {
+	const path = `node_modules/.bin/${name}`;
+	if (!existsSync(join(root, path))) return false;
+	// 1 means "not tracked"; anything else (no repository, no git) is no answer.
+	if (lsFiles("--error-unmatch", "--", path).code !== 1) return false;
+	// Git also says so for a file behind a tracked link or in a submodule, and
+	// for one tracked in other letter case, which is the same file on most macOS
+	// and Windows disks. So no step of the path may be an entry of its own.
+	const steps = ["node_modules", "node_modules/.bin", path];
+	const { code, out } = lsFiles(
+		"-z",
+		"--",
+		...steps.map((s) => `:(icase)${s}`),
+	);
+	return (
+		code === 0 &&
+		!out.split("\0").some((entry) => steps.includes(entry.toLowerCase()))
+	);
+}
+
 // find the badi binary (npm-link, npm-global, node_modules fallback)
 let badi;
 if (commandAvailable("badi")) {
 	badi = "badi";
 } else {
-	const localBin = join(root, "node_modules", ".bin", "badi");
-	const localBinCmd = `${localBin}.cmd`; // Windows
-	if (existsSync(localBin)) badi = localBin;
-	else if (existsSync(localBinCmd)) badi = localBinCmd;
-	else process.exit(0);
+	const local = ["badi", "badi.cmd"].find(isLocalInstall); // .cmd: Windows
+	if (!local) process.exit(0);
+	badi = join(root, "node_modules", ".bin", local);
 }
 
 function tryCall(args) {

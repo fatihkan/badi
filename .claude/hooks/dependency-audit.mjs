@@ -120,8 +120,8 @@ if (target.reason) {
 		const age = now - new Date(entry.lastCheck).getTime();
 		if (age >= 0 && age < (TTL_MS[entry.status] ?? 0)) process.exit(0);
 	}
-	// Never inside the project. The package manager gets an empty temp
-	// directory holding only the lockfile and dependency-only manifests (see
+	// Never inside the project. The package manager gets an empty directory
+	// of its own holding only the lockfile and dependency-only manifests (see
 	// runIsolatedAudit in _util.mjs), so nothing the repository carries
 	// (.yarnrc yarn-path, .pnpmfile.cjs, .npmrc, a packageManager pin) is
 	// loaded or executed.

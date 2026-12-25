@@ -4,6 +4,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -29,6 +30,8 @@ const ENV = {
 	BADI_NO_UPDATE_NOTIFIER: "1",
 	BADI_TELEMETRY: "off",
 	FORCE_COLOR: "0",
+	// No such directory: no scheduler and no package manager is in reach.
+	PATH: join(HOME, "bin"),
 };
 
 function run(args = []) {
@@ -86,6 +89,22 @@ describe("badi doctor", () => {
 		assert.match(res.out, /fix:\s+badi update/);
 		assert.match(res.out, /1 failed/);
 		assert.equal(res.status, 1, res.out);
+	});
+
+	it("says to upgrade badi, not to update, when a newer badi wrote the hook scripts", () => {
+		const stamp = join(TMP, ".claude", "hooks", ".badi-hooks-version");
+		const own = readFileSync(stamp, "utf-8");
+		writeFileSync(stamp, "999.0.0\n");
+		try {
+			const res = run(["doctor", "--target", TMP]);
+
+			assert.equal(res.status, 1, res.out);
+			assert.match(res.out, /fix: upgrade badi to 999\.0\.0 or later/);
+			assert.match(res.out, /npm install -g @fatihkan\/badi/);
+			assert.doesNotMatch(res.out, /badi update|badi init --force/);
+		} finally {
+			writeFileSync(stamp, own);
+		}
 	});
 
 	it("is healthy again after badi update", () => {

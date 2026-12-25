@@ -18,7 +18,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -29,9 +29,24 @@ const BADI = resolve(__dirname, "..", "bin", "badi.js");
 const SANDBOX = mkdtempSync(join(tmpdir(), "badi-sec-env-"));
 after(() => rmSync(SANDBOX, { recursive: true, force: true }));
 
+// The few programs the CLI and the stand-ins below call, and nothing else: no
+// real package manager or scheduler can be reached through this PATH.
+const POSIX = process.platform !== "win32";
+const SAFE_BIN = join(SANDBOX, "bin");
+mkdirSync(SAFE_BIN);
+if (POSIX) {
+	const dirs = (process.env.PATH || "").split(delimiter).filter(Boolean);
+	for (const name of ["git", "sh", "cat", "find", "sort", "tr"]) {
+		const dir = dirs.find((d) => existsSync(join(d, name)));
+		if (dir) symlinkSync(join(dir, name), join(SAFE_BIN, name));
+	}
+}
+const SAFE_PATH = POSIX ? SAFE_BIN : process.env.PATH;
+
 function sandboxEnv(extra = {}) {
 	return {
 		...process.env,
+		PATH: SAFE_PATH,
 		HOME: join(SANDBOX, "home"),
 		USERPROFILE: join(SANDBOX, "home"),
 		XDG_CONFIG_HOME: join(SANDBOX, "xdg"),
@@ -300,12 +315,11 @@ describe("badi security command", () => {
 // yet, so the package manager must not be started inside it, and a scan that
 // produced no report must not look like a pass.
 describe("badi security baseline: dependency audit", () => {
-	const POSIX = process.platform !== "win32";
-
 	// Records where it ran and what it could see, then answers with the reply
 	// file and exits 1, as an audit with findings does.
 	const FAKE_PM = [
 		"#!/bin/sh",
+		'[ "$1" = config ] && { echo /machine/etc/npmrc; exit 0; }',
 		"{",
 		'  echo "cwd=$(pwd -P)"',
 		'  echo "args=$*"',
@@ -335,7 +349,14 @@ describe("badi security baseline: dependency audit", () => {
 				);
 			}
 			if (setup) setup({ tmp, proj });
-			const env = { TMPDIR: tempRoot, TEMP: tempRoot, TMP: tempRoot };
+			const xdg = join(tmp, "xdg");
+			const auditParent = join(xdg, "badi", "audit-tmp");
+			const env = {
+				TMPDIR: tempRoot,
+				TEMP: tempRoot,
+				TMP: tempRoot,
+				XDG_CONFIG_HOME: xdg,
+			};
 			const out = join(tmp, "seen");
 			if (reply !== null) {
 				for (const name of ["npm", "yarn", "pnpm"]) {
@@ -344,7 +365,7 @@ describe("badi security baseline: dependency audit", () => {
 				}
 				writeFileSync(join(tmp, "reply"), reply);
 				Object.assign(env, {
-					PATH: `${bin}:${process.env.PATH}`,
+					PATH: `${bin}:${SAFE_PATH}`,
 					BADI_TEST_OUT: out,
 					BADI_TEST_REPLY: join(tmp, "reply"),
 				});
@@ -369,7 +390,9 @@ describe("badi security baseline: dependency audit", () => {
 				invoked: existsSync(out),
 				audit: json.baseline.find((s) => s.check.endsWith(" audit")),
 				projReal: realpathSync(proj),
-				leftInTempRoot: readdirSync(tempRoot),
+				left: [tempRoot, auditParent].flatMap((dir) =>
+					existsSync(dir) ? readdirSync(dir) : [],
+				),
 			};
 		} finally {
 			rmSync(tmp, { recursive: true, force: true });
@@ -394,7 +417,7 @@ describe("badi security baseline: dependency audit", () => {
 	}, () => {
 		const t = baseline(NPM_PROJECT, report(2, 3));
 		assert.ok(t.invoked, "the package manager should have been run");
-		assert.equal(t.seen.args, "audit --json");
+		assert.equal(t.seen.args, "audit --json --prefix .");
 		assert.notEqual(t.seen.cwd, t.projReal);
 		assert.ok(
 			!t.seen.cwd.startsWith(`${t.projReal}/`),
@@ -408,7 +431,7 @@ describe("badi security baseline: dependency audit", () => {
 		// The shape --json has always had for an audit that ran.
 		assert.deepEqual(t.audit, { check: "npm audit", critical: 2, high: 3 });
 		assert.equal(t.r.status, 1);
-		assert.deepEqual(t.leftInTempRoot, []);
+		assert.deepEqual(t.left, []);
 	});
 
 	it("yarn: runs outside the project, away from yarn-path", {
@@ -437,6 +460,80 @@ describe("badi security baseline: dependency audit", () => {
 		assert.match(t.r.stdout, /No critical\/high dependency vulnerabilities/);
 		assert.deepEqual(t.audit, { check: "npm audit", critical: 0, high: 0 });
 		assert.equal(t.r.status, 0);
+	});
+
+	const yarnReport = (critical, high) =>
+		`${JSON.stringify({ type: "auditSummary", data: { vulnerabilities: { critical, high } } })}\n`;
+	// One dependency yarn.lock has no entry for: it is left out of the copy.
+	const PARTIAL_PROJECT = {
+		"package.json": {
+			name: "p",
+			version: "1.0.0",
+			dependencies: { unlocked: "^3.0.0" },
+		},
+		"yarn.lock": "# yarn lockfile v1\n",
+	};
+
+	it("a partial result without findings gets no green line", {
+		skip: !POSIX,
+	}, () => {
+		const t = baseline(PARTIAL_PROJECT, yarnReport(0, 0));
+		assert.doesNotMatch(t.r.stdout, /No critical\/high/);
+		assert.match(
+			t.r.stdout,
+			/⚠ partial check: 0 critical \/ 0 high, left out: 1 dependency entry/,
+		);
+		assert.equal(t.audit.check, "yarn audit");
+		assert.equal(t.audit.critical, 0);
+		assert.equal(t.audit.high, 0);
+		assert.equal(t.audit.partial, true);
+		assert.match(t.audit.reason, /1 dependency entry/);
+		assert.equal(t.r.status, 0, "the exit code follows the counts");
+	});
+
+	it("a partial result with findings shows both and exits 1", {
+		skip: !POSIX,
+	}, () => {
+		const t = baseline(PARTIAL_PROJECT, yarnReport(1, 2));
+		assert.match(t.r.stdout, /1 critical dependency vulnerabilities/);
+		assert.match(t.r.stdout, /partial check: 1 critical \/ 2 high, left out/);
+		assert.equal(t.r.status, 1);
+	});
+
+	it("audits a pnpm project", { skip: !POSIX }, () => {
+		const t = baseline(
+			{
+				"package.json": { name: "p", version: "1.0.0" },
+				"pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+			},
+			report(0, 1),
+		);
+		assert.ok(t.invoked);
+		assert.doesNotMatch(t.r.stdout, /no lock file/);
+		assert.deepEqual(t.audit, { check: "pnpm audit", critical: 0, high: 1 });
+		assert.equal(t.r.status, 1);
+	});
+
+	it("picks the lockfile in the hook's order: npm before yarn", {
+		skip: !POSIX,
+	}, () => {
+		const t = baseline(
+			{ ...NPM_PROJECT, "yarn.lock": "# yarn lockfile v1\n" },
+			report(0, 0),
+		);
+		assert.equal(t.audit.check, "npm audit");
+	});
+
+	it("reports a dangling lockfile link instead of 'no lock file'", {
+		skip: !POSIX,
+	}, () => {
+		const t = baseline({ "package.json": { name: "p" } }, report(0, 0), {
+			setup: ({ tmp, proj }) =>
+				symlinkSync(join(tmp, "nowhere"), join(proj, "pnpm-lock.yaml")),
+		});
+		assert.equal(t.invoked, false);
+		assert.match(t.r.stdout, /not run: pnpm-lock\.yaml is not a regular file/);
+		assert.equal(t.audit.status, "skipped");
 	});
 
 	for (const [label, reply, reason] of [
@@ -485,7 +582,7 @@ describe("badi security baseline: dependency audit", () => {
 		assert.match(t.audit.reason, /npm\.corp\.test/);
 		assert.equal(t.audit.critical, undefined);
 		assert.equal(t.r.status, 0);
-		assert.deepEqual(t.leftInTempRoot, []);
+		assert.deepEqual(t.left, []);
 	});
 
 	it("skips a lockfile that is a link instead of calling it clean", {

@@ -32,6 +32,8 @@ const ENV = {
 	BADI_NO_UPDATE_NOTIFIER: "1",
 	BADI_TELEMETRY: "off",
 	FORCE_COLOR: "0",
+	// No such directory: no scheduler and no package manager is in reach.
+	PATH: join(HOME, "bin"),
 };
 
 function run(args = []) {
@@ -45,6 +47,9 @@ function run(args = []) {
 
 const hook = (name) => join(TMP, ".claude", "hooks", name);
 const shipped = (name) => readFileSync(join(PKG_HOOKS, name));
+const VERSION = JSON.parse(
+	readFileSync(resolve(__dirname, "..", "package.json"), "utf-8"),
+).version;
 const STALE = "// a hook script from an older badi\n";
 
 describe("badi update", () => {
@@ -119,8 +124,9 @@ describe("badi update", () => {
 		assert.ok(saved, res.out);
 		assert.match(
 			saved[1],
-			/^\.claude[/\\]backups[/\\]\d{4}-\d{2}-\d{2}[/\\]hooks-before-update-\d{6}$/,
+			/^\.claude[/\\]backups[/\\]hooks-before-update-\d{4}-\d{2}-\d{2}-\d{6}$/,
 		);
+		assert.match(res.out, /kept until five newer hook backups exist/);
 		assert.deepEqual(readdirSync(join(TMP, saved[1])), ["guard-bash.mjs"]);
 		assert.equal(
 			readFileSync(join(TMP, saved[1], "guard-bash.mjs"), "utf-8"),
@@ -166,6 +172,40 @@ describe("badi update", () => {
 		} finally {
 			rmSync(hook("log-changes.mjs"), { recursive: true });
 		}
+	});
+
+	it("refuses to put its hook scripts over a newer badi's, and --force installs them", () => {
+		const stamp = hook(".badi-hooks-version");
+		writeFileSync(hook("guard-bash.mjs"), STALE);
+		writeFileSync(stamp, "999.0.0\n");
+
+		const refused = run(["update", "--target", TMP]);
+
+		assert.equal(refused.status, 1, refused.out);
+		assert.match(
+			refused.out,
+			/Hook scripts were NOT refreshed: the hook scripts in this project come from badi 999\.0\.0, this is badi /,
+		);
+		assert.match(refused.out, /Upgrade badi to 999\.0\.0 or later/);
+		assert.doesNotMatch(refused.out, /then run: badi update/);
+		assert.equal(readFileSync(hook("guard-bash.mjs"), "utf-8"), STALE);
+		assert.equal(readFileSync(stamp, "utf-8"), "999.0.0\n");
+
+		const forced = run(["update", "--target", TMP, "--force"]);
+
+		assert.equal(forced.status, 0, forced.out);
+		assert.deepEqual(
+			readFileSync(hook("guard-bash.mjs")),
+			shipped("guard-bash.mjs"),
+		);
+		assert.equal(readFileSync(stamp, "utf-8"), `${VERSION}\n`);
+	});
+
+	it("badi list --hooks does not list the version stamp", () => {
+		assert.ok(existsSync(hook(".badi-hooks-version")));
+		const res = run(["list", "--hooks", "--target", TMP]);
+		assert.match(res.out, /guard-bash/);
+		assert.doesNotMatch(res.out, /badi-hooks-version/);
 	});
 
 	it("update --force overwrites settings.json and says so up front", () => {

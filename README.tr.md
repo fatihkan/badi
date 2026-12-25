@@ -467,7 +467,7 @@ badi skills add security-check pentest-threat-model
 
 ```bash
 badi init [--target DIR] [--force] [--dry-run] [--harness ID]  # Proje yapilandir (v1.12+: harness menusu)
-badi update [--target DIR] [--force] [--harness ID]            # Guncelle
+badi update [--target DIR] [--force] [--harness ID]            # Yeni dosyalari ekler, hook script'lerini gunceller
 badi doctor [--target DIR] [--harness ID]                      # Kurulum dogrula (kurulu harness'lari otomatik bulur)
 badi list [--agents|--commands|--hooks|--skills]     # Bilesen listele
 badi plugin [install|remove|list]                    # Plugin yonet
@@ -557,8 +557,8 @@ badi completion fish > ~/.config/fish/completions/badi.fish
 `.claude/settings.json`'da hook tanimli ama dosya eksik. Cozum:
 
 ```bash
-badi update          # Eksik dosyalari ekler, ozel dosyalari korur (onerilen)
-badi doctor          # 12 hook mevcut mu dogrulayin
+badi update          # Eksik dosyalari ekler, hook script'lerini gunceller, gerisini korur (onerilen)
+badi doctor          # 14 hook mevcut mu ve kurulu badi ile ayni mi dogrulayin
 ```
 
 Hala sorun varsa:
@@ -595,7 +595,7 @@ mv .claude/settings.json .claude/settings.json.bak
 
 ```bash
 npm install
-npm test           # 1184 test, 219 suite
+npm test           # 1939 test, 316 suite
 npm run lint       # Biome ile kod kalitesi
 npm run format     # Biome ile formatlama
 ```

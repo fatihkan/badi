@@ -314,15 +314,20 @@ function pinFiles(sb) {
 	);
 }
 
+function reportsDir(sb) {
+	return join(sb.dir, ".claude", "workspace", "watcher-reports");
+}
+
 function reportOf(sb, name) {
-	const file = join(
-		sb.dir,
-		".claude",
-		"workspace",
-		"watcher-reports",
-		`${name}.md`,
-	);
+	const file = join(reportsDir(sb), `${name}.md`);
 	return existsSync(file) ? readFileSync(file, "utf-8") : "";
+}
+
+// Put a plain file where the reports directory should be: from then on no
+// report can be created or appended to.
+function blockReports(sb) {
+	mkdirSync(join(sb.dir, ".claude", "workspace"), { recursive: true });
+	writeFileSync(reportsDir(sb), "in the way\n");
 }
 
 function alertCount(report) {
@@ -577,6 +582,23 @@ describe("cron adapter", () => {
 		assert.ok(plan.line.endsWith(` >> ${log} 2>&1`), plan.line);
 	});
 
+	// /tmp is writable by every user of the machine: a fixed name there can
+	// be a link somebody else made, and the job would append to its target.
+	it("without a log directory the output is discarded, not kept under a fixed /tmp name", () => {
+		const { plan } = cron.install(
+			{ ...GOOD, logDir: undefined },
+			{ dryRun: true },
+		);
+		assert.ok(
+			plan.line.endsWith(" agent run health --scheduled >/dev/null 2>&1"),
+			plan.line,
+		);
+		assert.equal(plan.line.includes(".log"), false, plan.line);
+		assert.equal(plan.line.includes(">>"), false, plan.line);
+		// the only /tmp left in the line is the working directory of GOOD
+		assert.deepEqual(plan.line.match(/\/tmp\/[^ ]*/g), ["/tmp/project"]);
+	});
+
 	it("removing a job leaves jobs whose name merely starts the same", () => {
 		const crontab = [
 			"0 1 * * * /usr/bin/true",
@@ -597,6 +619,7 @@ describe("cron adapter", () => {
 		for (const job of [
 			"*/15 * * * * cd /a && /usr/bin/node /opt/badi.js agent run api >> /tmp/badi-watcher-api.log 2>&1",
 			"*/15 * * * * cd /a && /usr/bin/node /opt/badi.js agent run api --scheduled >> /home/u/logs/badi-watcher-api.log 2>&1",
+			"*/15 * * * * cd /a && /usr/bin/node /opt/badi.js agent run api --scheduled >/dev/null 2>&1",
 		]) {
 			const out = removeMarkedLines(`# badi-watcher:api\n${job}\n`, "api");
 			assert.equal(out.trim(), "");
@@ -1407,6 +1430,237 @@ describe("badi agent: names and scheduled runs", () => {
 			cleanup(sb);
 		}
 	});
+
+	it("a refused version is remembered only once its alert has been written", () => {
+		const sb = sandbox();
+		const remembered = () =>
+			readdirSync(join(sb.state, "watcher-pins")).filter((f) =>
+				f.endsWith(".refused.json"),
+			);
+		try {
+			calmWatcher(sb);
+			pin(sb, "calm");
+			calmWatcher(sb, "calm", ["active: false"]);
+			blockReports(sb);
+			for (let i = 0; i < 2; i++) {
+				const r = scheduledRun(sb, "calm");
+				assert.equal(r.status, 2);
+				assert.match(r.stderr, /Not run: it changed after it was installed/);
+				assert.equal(
+					withState(sb, () => lastRefusal(sb.dir, "calm")),
+					null,
+				);
+			}
+			assert.deepEqual(remembered(), []);
+			assert.equal(readFileSync(reportsDir(sb), "utf-8"), "in the way\n");
+
+			// the directory can be made again: the same version gets its alert now
+			unlinkSync(reportsDir(sb));
+			assert.equal(scheduledRun(sb, "calm").status, 2);
+			assert.equal(alertCount(reportOf(sb, "calm")), 1);
+			assert.match(reportOf(sb, "calm"), /\[FAIL\] pin: Not run: it changed/);
+			assert.match(
+				withState(sb, () => lastRefusal(sb.dir, "calm")),
+				/^changed:[0-9a-f]{64}$/,
+			);
+			assert.equal(remembered().length, 1);
+			// ... and only now is one alert enough
+			assert.equal(scheduledRun(sb, "calm").status, 2);
+			assert.equal(alertCount(reportOf(sb, "calm")), 1);
+		} finally {
+			cleanup(sb);
+		}
+	});
+});
+
+// The alert of a refused run is written once per changed version, into a
+// report inside the project. Each test below is one way that alert is not in
+// the report status reads. The pin is kept outside the project and still says
+// that the watcher is not running, so status says it too.
+describe("badi agent status: a watcher that is refusing its runs", () => {
+	function pin(sb, name) {
+		return withState(sb, () => pinWatcher(sb.dir, name));
+	}
+	function scheduledRun(sb, name) {
+		return badi(sb, ["agent", "run", name, "--scheduled"]);
+	}
+	const NOT_RUNNING =
+		/- \[FAIL\] pin: Not running: it changed after it was installed\. Review the watcher file, then run `badi agent install calm` to approve it\./;
+
+	it("is shown when the alert went to another report than the one the changed file names", () => {
+		const sb = sandbox();
+		try {
+			calmWatcher(sb);
+			pin(sb, "calm");
+			// The changed file names a report below a plain file. That path
+			// resolves, but nothing can be written there: the alert goes to the
+			// default report, and status reads the one the file names.
+			mkdirSync(reportsDir(sb), { recursive: true });
+			writeFileSync(join(reportsDir(sb), "sub"), "in the way\n");
+			calmWatcher(sb, "calm", [
+				"report_to: .claude/workspace/watcher-reports/sub/calm.md",
+			]);
+			assert.equal(scheduledRun(sb, "calm").status, 2);
+			assert.equal(scheduledRun(sb, "calm").status, 2);
+			assert.equal(alertCount(reportOf(sb, "calm")), 1);
+
+			const status = badi(sb, ["agent", "status"]);
+			assert.equal(status.status, 2, status.stdout);
+			assert.match(status.stdout, /calm\s+!! 1 alerts/);
+			assert.match(status.stdout, NOT_RUNNING);
+		} finally {
+			cleanup(sb);
+		}
+	});
+
+	it("is shown from the report when that had no final newline, and nothing is added to it", () => {
+		const sb = sandbox();
+		try {
+			calmWatcher(sb);
+			pin(sb, "calm");
+			// edited by hand, or cut short: the last line is not ended
+			mkdirSync(reportsDir(sb), { recursive: true });
+			writeFileSync(
+				join(reportsDir(sb), "calm.md"),
+				"# Watcher Report: calm\n\na note without an end",
+			);
+			calmWatcher(sb, "calm", ["active: false"]);
+			assert.equal(scheduledRun(sb, "calm").status, 2);
+			const report = reportOf(sb, "calm");
+			assert.match(report, /a note without an end\n## .* — ALERT\n/);
+			assert.equal(alertCount(report), 1);
+
+			const status = badi(sb, ["agent", "status"]);
+			assert.equal(status.status, 2, status.stdout);
+			assert.match(status.stdout, /calm\s+!! 1 alerts/);
+			// the alert the run wrote is in the window: that one is shown
+			assert.match(
+				status.stdout,
+				/pin: Not run: it changed after it was installed/,
+			);
+			assert.doesNotMatch(status.stdout, /Not running/);
+		} finally {
+			cleanup(sb);
+		}
+	});
+
+	it("is shown when no alert could be written at all", () => {
+		const sb = sandbox();
+		try {
+			calmWatcher(sb);
+			pin(sb, "calm");
+			calmWatcher(sb, "calm", ["active: false"]);
+			blockReports(sb);
+			assert.equal(scheduledRun(sb, "calm").status, 2);
+
+			const status = badi(sb, ["agent", "status"]);
+			assert.equal(status.status, 2, status.stdout);
+			assert.match(status.stdout, /calm\s+!! 1 alerts/);
+			assert.match(status.stdout, NOT_RUNNING);
+			// status reads; what is in the way is as it was
+			assert.equal(readFileSync(reportsDir(sb), "utf-8"), "in the way\n");
+		} finally {
+			cleanup(sb);
+		}
+	});
+
+	it("is still shown once its alert is older than the window", () => {
+		const sb = sandbox();
+		try {
+			calmWatcher(sb);
+			pin(sb, "calm");
+			calmWatcher(sb, "calm", ["active: false"]);
+			assert.equal(scheduledRun(sb, "calm").status, 2);
+			// The alert is written once per changed version. Date it long ago,
+			// as it will be after the watcher has been refused for some days.
+			const file = join(reportsDir(sb), "calm.md");
+			const aged = readFileSync(file, "utf-8").replace(
+				/^## \d{4}-\d{2}-\d{2} \d{2}:\d{2} — ALERT$/m,
+				"## 2020-01-01 00:00 — ALERT",
+			);
+			assert.match(aged, /^## 2020-01-01 00:00 — ALERT$/m);
+			writeFileSync(file, aged);
+			// the runs since then were refused too, and added no alert
+			assert.equal(scheduledRun(sb, "calm").status, 2);
+			assert.equal(alertCount(reportOf(sb, "calm")), 1);
+
+			for (const since of ["24h", "7d"]) {
+				const status = badi(sb, ["agent", "status", "--since", since]);
+				assert.equal(status.status, 2, status.stdout);
+				assert.match(status.stdout, /calm\s+!! 1 alerts/);
+				assert.match(status.stdout, NOT_RUNNING);
+			}
+		} finally {
+			cleanup(sb);
+		}
+	});
+
+	it("is shown for a file that is gone before any run has reported it, in the json output too", () => {
+		const sb = sandbox();
+		try {
+			const file = calmWatcher(sb);
+			pin(sb, "calm");
+			unlinkSync(file);
+			assert.equal(reportOf(sb, "calm"), "");
+
+			const status = badi(sb, ["agent", "status"]);
+			assert.equal(status.status, 2, status.stdout);
+			assert.match(status.stdout, /calm\s+!! 1 alerts/);
+			assert.match(
+				status.stdout,
+				/- \[FAIL\] pin: Not running: its file is gone, but it is still installed\. Restore the watcher file, or run `badi agent uninstall calm`\./,
+			);
+
+			const json = badi(sb, ["agent", "status", "--format", "json"]);
+			const summary = JSON.parse(json.stdout);
+			assert.equal(summary.length, 1);
+			assert.equal(summary[0].name, "calm");
+			assert.equal(summary[0].reportPath, null);
+			assert.equal(summary[0].alerts, 1);
+			assert.equal(summary[0].total, 1);
+			assert.equal(summary[0].latest.overall, "alert");
+			assert.equal(summary[0].alertEntries.length, 1);
+			assert.match(
+				summary[0].alertEntries[0].lines[0],
+				/^- \[FAIL\] pin: Not running: its file is gone/,
+			);
+			// status reports; it writes no report and remembers nothing
+			assert.equal(existsSync(reportsDir(sb)), false);
+			assert.equal(
+				withState(sb, () => lastRefusal(sb.dir, "calm")),
+				null,
+			);
+		} finally {
+			cleanup(sb);
+		}
+	});
+
+	it("says nothing of the kind about a watcher that runs, or one that was never installed", () => {
+		const sb = sandbox();
+		try {
+			calmWatcher(sb);
+			pin(sb, "calm");
+			assert.equal(scheduledRun(sb, "calm").status, 0);
+			// never installed: there is no approval its file could differ from
+			calmWatcher(sb, "loose", ["active: false"]);
+
+			const status = badi(sb, ["agent", "status"]);
+			assert.equal(status.status, 0, status.stdout);
+			assert.match(status.stdout, /calm\s+OK\s+\(total 1 reports\)/);
+			assert.match(status.stdout, /loose\s+OK\s+\(total 0 reports\)/);
+			assert.doesNotMatch(status.stdout, /pin:/);
+
+			// installed again after a change: approved, so nothing to say
+			calmWatcher(sb, "calm", ["description: later"]);
+			assert.equal(badi(sb, ["agent", "status"]).status, 2);
+			pin(sb, "calm");
+			const after = badi(sb, ["agent", "status"]);
+			assert.equal(after.status, 0, after.stdout);
+			assert.doesNotMatch(after.stdout, /pin:/);
+		} finally {
+			cleanup(sb);
+		}
+	});
 });
 
 // The real install path, against the crontab stand-in: no real scheduler is
@@ -1435,6 +1689,8 @@ describe("badi agent install", { skip: !POSIX }, () => {
 			const r = install(sb, "calm");
 			assert.equal(r.status, 0, r.stderr);
 			assert.match(r.stdout, /Registered with cron/);
+			// `every` is text from the watcher file: shown the way such text is
+			assert.match(r.stdout, /Will run every "15m" \(900s\)/);
 			assert.match(crontab(sb), /^# badi-watcher:calm$/m);
 			assert.ok(
 				crontab(sb).includes(" agent run calm --scheduled "),
@@ -1500,6 +1756,8 @@ describe("badi agent install", { skip: !POSIX }, () => {
 			assert.equal(r.status, 0, r.stderr);
 			assert.match(r.stdout, /DRY-RUN/);
 			assert.match(r.stdout, /agent run calm --scheduled/);
+			// nothing is approved by a dry run, so no approval is described
+			assert.doesNotMatch(r.stdout, /on schedule:/);
 			assert.deepEqual(pinFiles(sb), []);
 			assert.equal(existsSync(sb.crontab), false);
 		} finally {
@@ -1573,11 +1831,12 @@ describe("badi agent install", { skip: !POSIX }, () => {
 			assert.equal(r.status, 0, r.stderr);
 			assert.ok(
 				r.stdout.includes(
-					'  "npm test\\u001b[2K\\u001b[1A\\u009b2K \\u202egnp.exe"\n',
+					"'job' will run these checks on schedule:\n" +
+						'  shell  command: "npm test\\u001b[2K\\u001b[1A\\u009b2K \\u202egnp.exe"\n' +
+						'  shell  command: "./scripts/check.sh"\n',
 				),
 				JSON.stringify(r.stdout),
 			);
-			assert.ok(r.stdout.includes('  "./scripts/check.sh"\n'), r.stdout);
 			for (const raw of ["\u001b[2K", "\u001b[1A", "\u009b", "\u202e"]) {
 				assert.equal(r.stdout.includes(raw), false, JSON.stringify(raw));
 			}
@@ -1590,7 +1849,149 @@ describe("badi agent install", { skip: !POSIX }, () => {
 			// the same is shown before a refusal, so it is clear what --yes agrees to
 			const refused = install(sb, "job");
 			assert.equal(refused.status, 1);
-			assert.ok(refused.stdout.includes('  "./scripts/check.sh"\n'));
+			assert.ok(
+				refused.stdout.includes('  shell  command: "./scripts/check.sh"\n'),
+			);
+		} finally {
+			cleanup(sb);
+		}
+	});
+
+	it("shows every check of the watcher before registering it: type and what it does, escaped", () => {
+		const sb = cronSandbox();
+		try {
+			writeFileSync(join(sb.dir, "package.json"), "{}\n");
+			writeWatcher(sb, "mixed", [
+				"name: mixed",
+				"watch:",
+				"  - type: git",
+				'    pattern: "WIP"',
+				"  - type: git",
+				'    pattern: "WIP"',
+				'    scope: "since:v1.0\u001b[2K"',
+				"  - type: http",
+				'    url: "https://example.invalid/health\u202e\u061c"',
+				"  - type: file",
+				'    path: "package.json"',
+				"  - type: log",
+				'    path: ".claude/logs/failures.log"',
+				"  - type: shell",
+				'    command: "./scripts/check.sh"',
+				"  - type: shell",
+				"    alert_on: exit-nonzero",
+			]);
+			const shown = [
+				"'mixed' will run these checks on schedule:",
+				'  git    scope: "last-10-commits" (default)',
+				'  git    scope: "since:v1.0\\u001b[2K"',
+				'  http   url: "https://example.invalid/health\\u202e\\u061c"',
+				'  file   path: "package.json"',
+				'  log    path: ".claude/logs/failures.log"',
+				'  shell  command: "./scripts/check.sh"',
+				"  shell  command: (not set)",
+				"",
+			].join("\n");
+			const r = install(sb, "mixed", ["--yes"]);
+			assert.equal(r.status, 0, r.stderr);
+			assert.ok(r.stdout.includes(shown), JSON.stringify(r.stdout));
+			for (const raw of ["\u001b[2K", "\u202e", "\u061c"]) {
+				assert.equal(r.stdout.includes(raw), false, JSON.stringify(raw));
+			}
+			// before it is registered, not after
+			const registered = r.stdout.indexOf("+ Registered with cron");
+			assert.ok(registered > r.stdout.indexOf(shown), r.stdout);
+			assert.equal(pinFiles(sb).length, 1);
+
+			// and before a refusal, so it is clear what --yes would agree to
+			const refused = install(sb, "mixed");
+			assert.equal(refused.status, 1);
+			assert.ok(refused.stdout.includes(shown), JSON.stringify(refused.stdout));
+		} finally {
+			cleanup(sb);
+		}
+	});
+
+	it("shows the checks of a watcher without a shell command too, and still asks nothing", () => {
+		const sb = cronSandbox();
+		try {
+			calmWatcher(sb);
+			// stdin is a terminal here: a prompt would be shown if there were one
+			const r = install(sb, "calm", [], atATerminal(sb, ""));
+			assert.equal(r.status, 0, r.stderr);
+			assert.ok(
+				r.stdout.includes(
+					"'calm' will run this check on schedule:\n" +
+						'  file   path: "package.json"\n',
+				),
+				JSON.stringify(r.stdout),
+			);
+			assert.doesNotMatch(r.stdout, /\[y\/N\]/);
+			// the note about scripts is for shell commands
+			assert.doesNotMatch(r.stdout, /the pin covers/);
+			assert.match(r.stdout, /Registered with cron/);
+			assert.equal(pinFiles(sb).length, 1);
+		} finally {
+			cleanup(sb);
+		}
+	});
+
+	it("says so when registering replaces an earlier approval of other content", () => {
+		const sb = cronSandbox();
+		const replaces =
+			/Registering it replaces the earlier approval of 'calm': the watcher file is not the one that was installed before\./g;
+		const said = (r) => (r.stdout.match(replaces) || []).length;
+		try {
+			const file = calmWatcher(sb);
+			const first = install(sb, "calm");
+			assert.equal(first.status, 0, first.stderr);
+			assert.equal(said(first), 0);
+			// the same content again: nothing is replaced
+			assert.equal(said(install(sb, "calm")), 0);
+
+			appendFileSync(file, "\nnotes\n");
+			// a dry run approves nothing
+			assert.equal(said(install(sb, "calm", ["--dry-run"])), 0);
+			const again = install(sb, "calm");
+			assert.equal(again.status, 0, again.stderr);
+			assert.equal(said(again), 1);
+			assert.ok(
+				again.stdout.indexOf("Registering it replaces") <
+					again.stdout.indexOf("+ Registered with cron"),
+				again.stdout,
+			);
+			// that install is the approval now
+			assert.equal(said(install(sb, "calm")), 0);
+			assert.equal(badi(sb, ["agent", "run", "calm", "--scheduled"]).status, 0);
+		} finally {
+			cleanup(sb);
+		}
+	});
+
+	it("at the prompt, a replaced approval is announced before the question, and 'no' keeps the earlier one", () => {
+		const sb = cronSandbox();
+		const pinText = () =>
+			readFileSync(join(sb.state, "watcher-pins", pinFiles(sb)[0]), "utf-8");
+		try {
+			shellWatcher(sb, "job", join(sb.base, "RAN"));
+			assert.equal(install(sb, "job", ["--yes"]).status, 0);
+			const approved = pinText();
+
+			shellWatcher(sb, "job", join(sb.base, "RAN-2"));
+			const r = install(sb, "job", [], atATerminal(sb, "n"));
+			assert.equal(r.status, 0, r.stderr);
+			assert.match(r.stdout, /Cancelled/);
+			const said = r.stdout.indexOf(
+				"Registering it replaces the earlier approval of 'job'",
+			);
+			const asked = r.stdout.indexOf("Register it with the scheduler? [y/N]");
+			assert.ok(said !== -1 && asked > said, r.stdout);
+			assert.equal(pinText(), approved);
+
+			// refused for want of --yes: nothing is replaced, and nothing says so
+			const refused = install(sb, "job");
+			assert.equal(refused.status, 1);
+			assert.doesNotMatch(refused.stdout, /replaces the earlier approval/);
+			assert.equal(pinText(), approved);
 		} finally {
 			cleanup(sb);
 		}

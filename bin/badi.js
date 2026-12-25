@@ -12,7 +12,7 @@ function showHelp() {
 	console.log(chalk.bold("Commands:"));
 	console.log(`  ${chalk.cyan("init")}      Configure the project with Badi`);
 	console.log(
-		`  ${chalk.cyan("update")}    Update existing configuration (preserves customizations)`,
+		`  ${chalk.cyan("update")}    Add new files and keep the hook scripts current (preserves other files)`,
 	);
 	console.log(`  ${chalk.cyan("doctor")}    Validate the Badi installation`);
 	console.log(`  ${chalk.cyan("list")}      List available components`);
@@ -147,11 +147,16 @@ function showHelp() {
 	);
 	console.log("");
 	console.log(chalk.bold("Update Options:"));
-	console.log("  --force               Force-update slash/agent/hook files");
+	console.log(
+		"  (no option)           Add new files, keep the hook scripts current",
+	);
+	console.log(
+		"  --force               Also overwrite commands, agents and settings.json",
+	);
 	console.log(
 		"                        (memory, workspace, knowledge-base files are preserved)",
 	);
-	console.log("  --dry-run             Show changes without applying them");
+	console.log("  --dry-run             Show what would change, write nothing");
 	console.log(
 		"  --harness <id>        Update a specific harness (default: installed ones)",
 	);

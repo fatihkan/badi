@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -26,6 +26,7 @@ import {
 	loadState,
 	loadWatcher,
 	parseEvery,
+	readRecentEntries,
 	runWatcher,
 	saveState,
 	statePath,
@@ -38,6 +39,7 @@ import {
 	validateWatcher,
 	WatcherError,
 } from "../lib/watchers/parse.js";
+import { printable, printableMessage } from "../lib/watchers/printable.js";
 import { osRealpath } from "../lib/watchers/safe-fs.js";
 import runFileCheck from "../lib/watchers/types/file.js";
 import runGitCheck from "../lib/watchers/types/git.js";
@@ -130,6 +132,96 @@ body`;
 		assert.throws(() => parseEvery("30s"), WatcherError));
 	it("parseEvery: invalid format is rejected", () =>
 		assert.throws(() => parseEvery("abc"), WatcherError));
+
+	it("parseEvery: a cron expression is accepted", () => {
+		for (const spec of [
+			"cron:*/5 * * * *",
+			"cron:0 9 * * MON-FRI",
+			"cron:0,30 8-18 * * 1-5",
+			"cron:15 14 1 * *",
+		]) {
+			assert.equal(parseEvery(spec), null, spec);
+		}
+	});
+
+	// The value is shown on the terminal by `agent install` and `agent list`.
+	it("parseEvery: after 'cron:' only the characters of a cron expression are accepted", () => {
+		for (const spec of [
+			"cron:",
+			'cron:"*/5 * * * *"',
+			"cron:*/5 * * * *\n",
+			"cron:*/5 * * * *\t",
+			"cron:0 0 * * * ; id",
+			"cron:$(id)",
+			"cron:\u001b[2K*/5 * * * *",
+			"cron:* * * * *\u009b2K",
+			"cron:* * * * *\u202e",
+			"cron:* * * * *\u061c",
+			"cron:@daily",
+		]) {
+			assert.throws(
+				() => parseEvery(spec),
+				(e) =>
+					e instanceof WatcherError && /Invalid every format/.test(e.message),
+				JSON.stringify(spec),
+			);
+		}
+	});
+
+	it("parseEvery: the error quotes the value escaped, never as it is", () => {
+		for (const spec of ["cron:\u001b[2K", "\u001b[2Kabc", "5m\u202e"]) {
+			let message = "";
+			try {
+				parseEvery(spec);
+			} catch (e) {
+				message = e.message;
+			}
+			assert.match(message, /Invalid every format: "/);
+			assert.equal(message.includes("\u001b"), false, JSON.stringify(message));
+			assert.equal(message.includes("\u202e"), false, JSON.stringify(message));
+		}
+	});
+
+	// These messages are printed by `agent list`, and by a failed install,
+	// run or tail.
+	it("loadWatcher: an error never carries text of the file as it is", () => {
+		const dir = mkTmp();
+		const raw = ["\u001b[2K", "\u009b", "\u202e", "\u061c"];
+		try {
+			for (const [label, frontmatter] of [
+				[
+					"every",
+					'name: bad\nevery: "\u001b[2K\u009b\u202e\u061c"\nwatch:\n  - type: git',
+				],
+				["type", 'name: bad\nwatch:\n  - type: "\u001b[2K\u009b\u202e\u061c"'],
+				[
+					"report_to",
+					'name: bad\nreport_to: "\u001b[2K\u009b\u202e\u061c.md"\nwatch:\n  - type: git',
+				],
+				["name", 'name: "\u001b[2K\u009b\u202e\u061c"\nwatch:\n  - type: git'],
+				[
+					"a line that is not a field",
+					"name: bad\n\u001b[2K\u009b\u202e\u061c",
+				],
+			]) {
+				const p = writeWatcher(dir, "bad", frontmatter);
+				let message = null;
+				try {
+					loadWatcher(p);
+				} catch (e) {
+					assert.ok(e instanceof WatcherError, label);
+					message = e.message;
+				}
+				assert.ok(message, `${label}: must be rejected`);
+				assert.match(message, /\\u001b\[2K\\u009b\\u202e\\u061c/, label);
+				for (const ch of raw) {
+					assert.equal(message.includes(ch), false, `${label}: ${message}`);
+				}
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	it("validateWatcher: errors when name is missing", () => {
 		assert.throws(
@@ -514,6 +606,260 @@ describe("watcher types", () => {
 		);
 		assert.equal(r.pass, false);
 	});
+
+	// "since:<ref>" becomes "<ref>..HEAD" on git's command line. A ref that
+	// begins with "-" would be an option there: --output=<file> writes a file.
+	it("git: a since: ref that begins with '-' is refused before git is run", () => {
+		// No program is on this PATH. Had git been asked, the answer would be
+		// "git log failed" and not the refusal.
+		withEmptyPath(() => {
+			for (const ref of [
+				"--output=planted",
+				"-n1",
+				"--all",
+				"-",
+				"--end-of-options",
+			]) {
+				const r = runGitCheck(
+					{ type: "git", pattern: "WIP", scope: `since:${ref}` },
+					{ cwd: dir, state: {} },
+				);
+				assert.equal(r.pass, false, ref);
+				assert.match(r.message, /^Refused: .*cannot begin with "-"$/, ref);
+				// the ref is not repeated: the message goes to a terminal and a report
+				if (ref !== "-") assert.equal(r.message.includes(ref), false, ref);
+			}
+		});
+	});
+
+	// A stand-in for git(1), shell builtins only: it notes every call in a
+	// file and answers "log" with two commits. With BADI_TEST_GIT_OLD set it
+	// behaves like a git older than 2.24, which does not know
+	// --end-of-options.
+	const GIT_STAND_IN = `#!/bin/sh
+printf '%s\\n' "$*" >>"$BADI_TEST_GIT_CALLS"
+if [ -n "$BADI_TEST_GIT_OLD" ]; then
+	for arg in "$@"; do
+		if [ "$arg" = "--end-of-options" ]; then
+			echo "fatal: unrecognized argument: --end-of-options" >&2
+			exit 128
+		fi
+	done
+fi
+printf '%s\\n' "1111111 first" "2222222 second WIP"
+`;
+
+	// Run fn with only the stand-in on PATH; returns what it noted.
+	function withGitStandIn(fn, { old = false } = {}) {
+		const bin = mkTmp();
+		const calls = join(bin, "calls.txt");
+		const prev = {
+			PATH: process.env.PATH,
+			BADI_TEST_GIT_CALLS: process.env.BADI_TEST_GIT_CALLS,
+			BADI_TEST_GIT_OLD: process.env.BADI_TEST_GIT_OLD,
+		};
+		try {
+			writeFileSync(join(bin, "git"), GIT_STAND_IN);
+			chmodSync(join(bin, "git"), 0o755);
+			process.env.PATH = bin;
+			process.env.BADI_TEST_GIT_CALLS = calls;
+			if (old) process.env.BADI_TEST_GIT_OLD = "1";
+			else delete process.env.BADI_TEST_GIT_OLD;
+			fn();
+			return existsSync(calls)
+				? readFileSync(calls, "utf-8").trim().split("\n")
+				: [];
+		} finally {
+			for (const [key, value] of Object.entries(prev)) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			rmSync(bin, { recursive: true, force: true });
+		}
+	}
+
+	it("git: the range of a since: scope comes after --end-of-options", {
+		skip: !POSIX,
+	}, () => {
+		const calls = withGitStandIn(() => {
+			const r = runGitCheck(
+				{ type: "git", pattern: "WIP", scope: "since:v1.0" },
+				{ cwd: dir, state: {} },
+			);
+			assert.equal(r.pass, false);
+			assert.match(r.message, /^1 commit matches/);
+			assert.deepEqual(r.details, ["2222222 second WIP"]);
+			// the other scopes are passed as before
+			assert.equal(
+				runGitCheck(
+					{ type: "git", pattern: "nothing-like-it", scope: "last-3-commits" },
+					{ cwd: dir, state: {} },
+				).pass,
+				true,
+			);
+			// a ref that only looks like an option further in is a ref
+			runGitCheck(
+				{ type: "git", pattern: "WIP", scope: "since:a--output=x" },
+				{ cwd: dir, state: {} },
+			);
+		});
+		assert.deepEqual(calls, [
+			"log --pretty=%H %s --end-of-options v1.0..HEAD",
+			"log --pretty=%H %s -3",
+			"log --pretty=%H %s --end-of-options a--output=x..HEAD",
+		]);
+	});
+
+	it("git: a git that does not know --end-of-options is asked again without it", {
+		skip: !POSIX,
+	}, () => {
+		const calls = withGitStandIn(
+			() => {
+				const r = runGitCheck(
+					{ type: "git", pattern: "WIP", scope: "since:v1.0" },
+					{ cwd: dir, state: {} },
+				);
+				assert.equal(r.pass, false);
+				assert.match(r.message, /^1 commit matches/);
+				// the refusal does not depend on what git knows
+				const refused = runGitCheck(
+					{ type: "git", pattern: "WIP", scope: "since:--output=planted" },
+					{ cwd: dir, state: {} },
+				);
+				assert.match(refused.message, /^Refused: /);
+			},
+			{ old: true },
+		);
+		assert.deepEqual(calls, [
+			"log --pretty=%H %s --end-of-options v1.0..HEAD",
+			"log --pretty=%H %s v1.0..HEAD",
+		]);
+	});
+
+	// The last test runs the git that is installed, in a repository made for
+	// it. runGitCheck starts git with this process's environment, so for that
+	// time the environment keeps git to that repository and away from the
+	// developer's configuration: no inherited GIT_* variable (a GIT_DIR set by
+	// a hook would name the repository the tests are run from), an empty
+	// global configuration, no system one.
+	function withIsolatedGit(base, fn) {
+		const home = join(base, "home");
+		mkdirSync(home);
+		writeFileSync(join(home, "gitconfig"), "");
+		const saved = { ...process.env };
+		for (const key of Object.keys(process.env)) {
+			if (key.startsWith("GIT_")) delete process.env[key];
+		}
+		Object.assign(process.env, {
+			HOME: home,
+			USERPROFILE: home,
+			XDG_CONFIG_HOME: join(base, "xdg"),
+			GIT_CONFIG_NOSYSTEM: "1",
+			GIT_CONFIG_GLOBAL: join(home, "gitconfig"),
+			GIT_AUTHOR_NAME: "badi test",
+			GIT_AUTHOR_EMAIL: "test@example.invalid",
+			GIT_COMMITTER_NAME: "badi test",
+			GIT_COMMITTER_EMAIL: "test@example.invalid",
+		});
+		try {
+			return fn();
+		} finally {
+			for (const key of Object.keys(process.env)) {
+				if (!(key in saved)) delete process.env[key];
+			}
+			Object.assign(process.env, saved);
+		}
+	}
+	const hasGit =
+		spawnSync("git", ["--version"], { stdio: "ignore" }).status === 0;
+
+	it("git: with the installed git, a since: scope reads the range and writes nothing", {
+		skip: !hasGit,
+	}, () => {
+		const base = mkTmp();
+		const repo = join(base, "repo");
+		try {
+			mkdirSync(repo);
+			withIsolatedGit(base, () => {
+				const git = (...args) => {
+					const r = spawnSync("git", args, { cwd: repo, encoding: "utf-8" });
+					assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+				};
+				git("init", "-q");
+				git("commit", "-q", "--allow-empty", "-m", "first WIP");
+				git("commit", "-q", "--allow-empty", "-m", "second");
+				git("commit", "-q", "--allow-empty", "-m", "third WIP");
+
+				// only the commits after the ref are looked at
+				const since = runGitCheck(
+					{ type: "git", pattern: "WIP", scope: "since:HEAD~2" },
+					{ cwd: repo, state: {} },
+				);
+				assert.equal(since.pass, false, JSON.stringify(since));
+				assert.match(since.message, /^1 commit matches/);
+				assert.match(since.details[0], / third WIP$/);
+				const calm = runGitCheck(
+					{ type: "git", pattern: "first", scope: "since:HEAD~2" },
+					{ cwd: repo, state: {} },
+				);
+				assert.equal(calm.pass, true, JSON.stringify(calm));
+
+				// --output=<file> made git create "<file>..HEAD"
+				const planted = join(base, "planted");
+				const refused = runGitCheck(
+					{ type: "git", pattern: "WIP", scope: `since:--output=${planted}` },
+					{ cwd: repo, state: {} },
+				);
+				assert.equal(refused.pass, false);
+				assert.match(refused.message, /^Refused: /);
+				assert.deepEqual(readdirSync(base).sort(), ["home", "repo"]);
+			});
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("printable", () => {
+	it("quotes a value and leaves plain text as it is", () => {
+		assert.equal(printable("npm test --silent"), '"npm test --silent"');
+		assert.equal(printable("15m"), '"15m"');
+		assert.equal(printable('say "hi" \\ bye'), '"say \\"hi\\" \\\\ bye"');
+		assert.equal(printable(42), '"42"');
+	});
+
+	it("escapes what a terminal acts on, and what reorders or hides text", () => {
+		for (const [ch, escaped] of [
+			["\u001b", "\\u001b"],
+			["\n", "\\n"],
+			["\r", "\\r"],
+			["\u0007", "\\u0007"],
+			["\u007f", "\\u007f"],
+			["\u009b", "\\u009b"],
+			["\u061c", "\\u061c"],
+			["\u200b", "\\u200b"],
+			["\u200e", "\\u200e"],
+			["\u200f", "\\u200f"],
+			["\u2028", "\\u2028"],
+			["\u202a", "\\u202a"],
+			["\u202e", "\\u202e"],
+			["\u2066", "\\u2066"],
+			["\u2069", "\\u2069"],
+			["\ufeff", "\\ufeff"],
+		]) {
+			assert.equal(printable(`a${ch}b`), `"a${escaped}b"`, escaped);
+		}
+		// letters of a script that is written right to left are text, not control
+		assert.equal(printable("\u0627\u0644"), '"\u0627\u0644"');
+	});
+
+	it("printableMessage escapes the same characters without quoting", () => {
+		assert.equal(
+			printableMessage('open "/tmp/a\u001b[2K\u061cb\nc.md" failed'),
+			'open "/tmp/a\\u001b[2K\\u061cb\\u000ac.md" failed',
+		);
+		assert.equal(printableMessage("plain — text"), "plain — text");
+	});
 });
 
 describe("schedulers", () => {
@@ -579,6 +925,11 @@ describe("schedulers", () => {
 		);
 		assert.match(r.plan.line, /\*\/15 \* \* \* \*/);
 		assert.match(r.plan.marker, /badi-watcher:test-dry/);
+		// no log directory given: the output is discarded, not kept in /tmp
+		assert.ok(
+			r.plan.line.endsWith(" node --version >/dev/null 2>&1"),
+			r.plan.line,
+		);
 	});
 
 	it("4 schedulers registered in the registry", () => {
@@ -664,6 +1015,54 @@ describe("runWatcher end-to-end", () => {
 			);
 			const r = await runWatcher(p, { cwd: dir });
 			assert.equal(r.overall, "skipped");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	// An entry is found again by its "## " heading at the start of a line.
+	it("an entry appended to a report without a final newline starts on its own line", () => {
+		const dir = mkTmp();
+		try {
+			const reports = join(dir, ...REPORT_DIR.split("/"));
+			const report = join(reports, "cut.md");
+			const watcher = {
+				name: "cut",
+				description: "",
+				reportTo: `${REPORT_DIR}/cut.md`,
+			};
+			const alert = [
+				{ check: { type: "pin" }, pass: false, message: "stopped" },
+			];
+			mkdirSync(reports, { recursive: true });
+			// edited by hand, or cut short: the last line is not ended
+			const before = "# Watcher Report: cut\n\nsome note without an end";
+			writeFileSync(report, before);
+			writeReport(watcher, alert, "alert", dir);
+			const after = readFileSync(report, "utf-8");
+			assert.match(
+				after.slice(before.length),
+				/^\n## \d{4}-\d{2}-\d{2} \d{2}:\d{2} — ALERT\n- \[FAIL\] pin: stopped\n\n$/,
+			);
+			assert.equal(after.startsWith(before), true);
+			const entries = readRecentEntries(report, 24 * 3600 * 1000);
+			assert.equal(entries.length, 1);
+			assert.equal(entries[0].overall, "alert");
+			assert.deepEqual(entries[0].lines, ["- [FAIL] pin: stopped"]);
+
+			// a report that ends in a newline gets no blank line it did not have
+			writeReport(watcher, alert, "alert", dir);
+			const twice = readFileSync(report, "utf-8");
+			assert.match(
+				twice.slice(after.length),
+				/^## \d{4}-\d{2}-\d{2} \d{2}:\d{2} — ALERT\n/,
+			);
+			assert.equal(readRecentEntries(report, 24 * 3600 * 1000).length, 2);
+
+			// an empty report file is not given a leading blank line either
+			writeFileSync(report, "");
+			writeReport(watcher, alert, "alert", dir);
+			assert.match(readFileSync(report, "utf-8"), /^## \d{4}-/);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -930,6 +1329,65 @@ describe("badi agent CLI", () => {
 		const out = badi(["agent", "list"]);
 		assert.match(out, /project-health/);
 		assert.match(out, /deploy-watchdog/);
+	});
+
+	it("agent list shows `every` quoted, the way text from a watcher file is shown", () => {
+		writeWatcher(
+			dir,
+			"nightly",
+			'name: nightly\nevery: "cron:0 3 * * *"\nwatch:\n  - type: file\n    path: "package.json"',
+		);
+		const out = badi(["agent", "list"]);
+		assert.match(out, /project-health\s+\[not installed\] "15m"\s+4 watch/);
+		assert.match(out, /deploy-watchdog\s+\[not installed\] "5m"\s+2 watch/);
+		assert.match(
+			out,
+			/nightly\s+\[not installed\] "cron:0 3 \* \* \*" 1 watch/,
+		);
+	});
+
+	it("agent list and a failed install print nothing of a broken watcher file as it is", () => {
+		const raw = ["\u001b[2K", "\u009b", "\u202e", "\u061c"];
+		writeWatcher(
+			dir,
+			"hostile",
+			'name: hostile\nevery: "cron:* * * * *\u001b[2K\u009b\u202e\u061c"\nwatch:\n  - type: file\n    path: "package.json"',
+		);
+		const out = badi(["agent", "list"]);
+		assert.match(
+			out,
+			/hostile {2}\(corrupt: Invalid every format: "cron:\* \* \* \* \*\\u001b\[2K\\u009b\\u202e\\u061c"/,
+		);
+		// the other watchers are still listed
+		assert.match(out, /project-health/);
+		let err = null;
+		try {
+			badi(["agent", "install", "hostile", "--dry-run"]);
+		} catch (e) {
+			err = e;
+		}
+		assert.ok(err, "install must not succeed");
+		assert.equal(err.status, 1);
+		assert.match(err.stderr, /Invalid every format: "cron:/);
+		for (const ch of raw) {
+			assert.equal(out.includes(ch), false, JSON.stringify(out));
+			assert.equal(err.stderr.includes(ch), false, JSON.stringify(err.stderr));
+			assert.equal(err.stdout.includes(ch), false, JSON.stringify(err.stdout));
+		}
+	});
+
+	it("agent list escapes the name of a file in the watchers directory", {
+		skip: !POSIX,
+	}, () => {
+		// a file name is the repository's choice too
+		writeFileSync(
+			join(dir, ".claude", "watchers", "odd\u001b[2Kname\u202e.md"),
+			"no frontmatter\n",
+		);
+		const out = badi(["agent", "list"]);
+		assert.match(out, /"odd\\u001b\[2Kname\\u202e" {2}\(corrupt: /);
+		assert.equal(out.includes("\u001b[2K"), false, JSON.stringify(out));
+		assert.equal(out.includes("\u202e"), false, JSON.stringify(out));
 	});
 
 	it("agent create creates a new watcher", () => {

@@ -15,17 +15,17 @@ process.on("unhandledRejection", _badiFailSafe);
 // Automatically creates a backup before file changes.
 
 import {
+	constants,
 	copyFileSync,
 	existsSync,
-	mkdirSync,
+	lstatSync,
 	readdirSync,
 	rmSync,
-	statSync,
 } from "node:fs";
 import { basename, join } from "node:path";
 import {
 	ignoreRuntimeDir,
-	olderThan,
+	linkFreeDir,
 	projectRoot,
 	readStdinJson,
 } from "./_util.mjs";
@@ -60,29 +60,57 @@ if (SECRET_FILE.test(basename(filePath))) {
 }
 
 const root = projectRoot();
-const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-ignoreRuntimeDir(join(root, ".claude", "backups"));
-const backupDir = join(root, ".claude", "backups", today);
-mkdirSync(backupDir, { recursive: true });
+const backupsRoot = join(root, ".claude", "backups");
 
+// One clock reading, local time for both parts: the day directory and the
+// stamp in the file name have to agree (a UTC date beside a local time filed
+// part of every day under the neighbouring date).
 const d = new Date();
 const pad = (n) => String(n).padStart(2, "0");
+const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const stamp = `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 
-const dest = join(backupDir, `${basename(filePath)}.${stamp}.bak`);
-try {
-	copyFileSync(filePath, dest);
-} catch {
-	/* no-op */
+ignoreRuntimeDir(backupsRoot);
+const backupDir = join(backupsRoot, today);
+// A project can make .claude, backups or the day directory a link, and a copy
+// made through one lands wherever it points. No copy unless all of them are
+// real directories (created here, one level at a time, when missing).
+if (linkFreeDir(backupDir, { create: true })) {
+	const name = basename(filePath);
+	// COPYFILE_EXCL creates the file or fails, so whatever already has the
+	// name (a link included) is never written through. A second backup within
+	// the same second gets a numbered name instead of replacing the first.
+	for (let n = 1; n <= 50; n++) {
+		const suffix = n === 1 ? "" : `-${n}`;
+		const dest = join(backupDir, `${name}.${stamp}${suffix}.bak`);
+		try {
+			copyFileSync(filePath, dest, constants.COPYFILE_EXCL);
+			break;
+		} catch (e) {
+			if (e?.code !== "EEXIST") break;
+		}
+	}
 }
 
-// Clean up backup dirs older than 7 days
-const backupsRoot = join(root, ".claude", "backups");
-if (existsSync(backupsRoot)) {
-	for (const entry of readdirSync(backupsRoot)) {
+// Clean up backup dirs older than 7 days. Only what this hook creates: a real
+// directory (lstat, so a link is neither followed nor removed) named for a
+// day. That leaves everything else alone, in particular the hook copies that
+// `badi update` saves and prunes itself (hooks-before-update-*).
+const DAY_DIR = /^\d{4}-\d{2}-\d{2}$/;
+const WEEK_MS = 7 * 86400 * 1000;
+if (linkFreeDir(backupsRoot)) {
+	let entries = [];
+	try {
+		entries = readdirSync(backupsRoot);
+	} catch {
+		/* no-op */
+	}
+	for (const entry of entries) {
+		if (!DAY_DIR.test(entry)) continue;
 		const p = join(backupsRoot, entry);
 		try {
-			if (statSync(p).isDirectory() && olderThan(p, 7)) {
+			const st = lstatSync(p);
+			if (st.isDirectory() && Date.now() - st.mtimeMs > WEEK_MS) {
 				rmSync(p, { recursive: true, force: true });
 			}
 		} catch {

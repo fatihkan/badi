@@ -9,13 +9,15 @@
 // detects the project root. All hooks share this module.
 
 import { execFileSync, execSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
-	appendFileSync,
+	closeSync,
 	existsSync,
+	constants as fsConstants,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readdirSync,
 	readFileSync,
 	realpathSync,
@@ -26,7 +28,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 /**
  * Read JSON from stdin — Claude Code hook input.
@@ -109,12 +111,14 @@ export function currentBranch() {
 	return branchOf();
 }
 
-// ─── Shell command analysis (branch-guard cwd/cd awareness) ───
-// Pure, exported for testing. branch-guard used to flat-regex the raw command
-// against the PROCESS branch evaluated once — so it (a) blocked legit commits
-// where a `git switch -c` precedes the commit in the same compound command,
-// (b) tripped on `git commit` text inside a heredoc body, and (c) checked the
-// wrong repo when the command targets another dir via `cd`/`git -C`.
+// ─── Shell command analysis (guard-bash and branch-guard) ───
+//
+// Both guards decide in two stages. The first is a set of regular expressions
+// over the raw command text. What it refuses stays refused, whatever follows.
+// The second reads the command with the reader below and may only refuse more:
+// the same actions in spellings the expressions miss. Nothing here is ever used
+// to let a command through, so it does not have to be complete. It is a tolerant
+// reader of the POSIX/bash/zsh syntax assistants write, not a shell.
 
 /**
  * Remove heredoc bodies from a command so text inside a commit-message heredoc
@@ -223,19 +227,1578 @@ export function effectiveBranchForCommit(command, baseBranch) {
 	return tracked;
 }
 
+// A word is a list of parts (literal text, variable, substitution). Expanding
+// it gives patterns: text in which a quoted special character has a backslash,
+// so that `"*"` and `*` stay different, and UNKNOWN stands for whatever cannot
+// be told without running the command. shellText() gives the plain text.
+
+export const UNKNOWN = "\uFFFD";
+const FIELD_BREAK = "\uE000"; // blank from an unquoted variable: splits the word
+const MAX_DEPTH = 40;
+const MAX_LENGTH = 1_000_000; // of one word; `x=$x$x` doubles every time
+
+const escapePattern = (s) =>
+	s.replace(/\uE000/g, "?").replace(/[\\*?[\](){},~!]/g, (c) => `\\${c}`);
+
+/** The text of a pattern, without the backslashes that mark quoted characters. */
+export function shellText(pattern) {
+	return String(pattern).replace(/\\([\s\S])/g, "$1");
+}
+
+const CLOSING_WORD = {
+	if: "fi",
+	while: "done",
+	until: "done",
+	for: "done",
+	select: "done",
+	case: "esac",
+	"{": "}",
+};
+const FILLER_WORDS = new Set(["then", "do", "else", "elif", "!"]);
+// `time` in front of a compound command, and `coproc` with or without a name.
+const TIMED_GROUP = /\s+(?:-p\s+)?(?=[{(]|(?:if|for|while|until|case)\s)/y;
+const COPROC_NAME = /\s+[A-Za-z_]\w*\s+(?=[{(])/y;
+const REDIRECT = /&>>|&>|<<<|<<-|<<|<>|<&|<|>>|>\||>&|>/y;
+const META = /[ \t\r\n;|&()<>]/;
+const ANSI_C = { n: "\n", t: "\t", r: "\r", a: "", b: "", e: "", f: "", v: "" };
+
+class ShellReader {
+	constructor(src, depth = 0) {
+		this.src = src;
+		this.pos = 0;
+		this.depth = depth;
+		this.level = 0;
+		this.pending = []; // here-documents whose body has not been reached
+	}
+
+	/**
+	 * Pipelines up to `closer` (")" or a closing word) or the end of the text.
+	 * Each has the separator before it (`op`) and after it (`end`).
+	 */
+	list(closer = null) {
+		if (++this.depth > MAX_DEPTH) throw new Error("command nested too deeply");
+		this.level++;
+		const { src } = this;
+		const list = [];
+		let op = "";
+		let stages = [];
+		let stage = [];
+		let cur = null;
+		let functionName = null;
+		const push = (node) => {
+			const named = functionName !== null;
+			stage.push(
+				named ? { type: "function", name: functionName, body: node } : node,
+			);
+			functionName = null;
+		};
+		const command = () => {
+			cur ??= { type: "simple", assigns: [], words: [], redirs: [] };
+			return cur;
+		};
+		const endStage = () => {
+			if (cur) push(cur);
+			if (stage.length) stages.push(stage);
+			cur = null;
+			stage = [];
+		};
+		const endPipeline = (length) => {
+			endStage();
+			const end = src.slice(this.pos, this.pos + length);
+			// A line break after a separator (`a &&`, `;;`) changes nothing.
+			const continued = end === "\n" && op && !stages.length;
+			if (stages.length) {
+				list.push({ op, stages, end });
+			}
+			stages = [];
+			if (!continued) op = end;
+			this.pos += length;
+		};
+		const group = (inner, extra) => {
+			if (cur) push(cur);
+			cur = null;
+			push({ type: "group", list: inner, ...extra });
+		};
+
+		while (this.pos < src.length) {
+			const c = src[this.pos];
+			if (c === " " || c === "\t" || c === "\r") {
+				this.pos++;
+			} else if (c === "\\" && src[this.pos + 1] === "\n") {
+				this.pos += 2;
+			} else if (c === "\n") {
+				// After `|` the pipeline goes on.
+				if (stages.length && !stage.length && !cur) this.pos++;
+				else endPipeline(1);
+				this.hereDocuments();
+			} else if (c === "#") {
+				while (this.pos < src.length && src[this.pos] !== "\n") this.pos++;
+			} else if (src.startsWith("&&", this.pos)) {
+				endPipeline(2);
+			} else if (src.startsWith("||", this.pos)) {
+				endPipeline(2);
+			} else if (c === "|") {
+				endStage();
+				this.pos += src[this.pos + 1] === "&" ? 2 : 1;
+			} else if (c === ";") {
+				endPipeline(/^;;&|^;[;&|]/.exec(src.slice(this.pos))?.[0].length ?? 1);
+			} else if (c === "&" && src[this.pos + 1] !== ">") {
+				endPipeline(1);
+			} else if (c === ")") {
+				// Without an opening bracket it ends the pattern of a `case`.
+				if (closer === ")") {
+					this.pos++;
+					break;
+				}
+				endPipeline(1);
+			} else if (c === "(") {
+				const empty = /^\(\s*\)/.exec(src.slice(this.pos, this.pos + 80));
+				const atStart = !cur?.words.length;
+				if (!atStart && empty) {
+					// `name ()`: what follows is the body.
+					this.pos += empty[0].length;
+					functionName = literal(cur.words[0]);
+					cur = null;
+				} else if (atStart && this.arithmeticEnd(this.pos) > 0) {
+					const end = this.arithmeticEnd(this.pos);
+					command().words.push(this.textWord(src.slice(this.pos + 2, end - 2)));
+					this.pos = end;
+				} else {
+					const from = this.pos++;
+					const inner = this.list(")");
+					// Behind a word it is a zsh pattern, `rm (a|b)`, if anything.
+					const text = src.slice(from, this.pos);
+					if (!atStart) cur.words.push([{ type: "text", text, quoted: false }]);
+					group(inner, { subshell: true });
+				}
+			} else if (
+				(c === "<" || c === ">" || c === "&") &&
+				!this.atProcessSub()
+			) {
+				this.redirect(command());
+			} else {
+				const start = this.pos;
+				const word = this.word(!cur?.words.length);
+				const next = src[this.pos];
+				const plain = /^[\w{}!-]+$/.test(src.slice(start, this.pos))
+					? src.slice(start, this.pos)
+					: "";
+				// `2>file`: the number belongs to the redirection.
+				if (/^(\d+|\{\w+\})$/.test(plain) && (next === "<" || next === ">")) {
+					if (!this.atProcessSub()) {
+						this.redirect(command());
+						continue;
+					}
+				}
+				const first = !cur?.words.length && !cur?.assigns.length;
+				if (first && plain && plain === closer) break;
+				if (first && FILLER_WORDS.has(plain)) continue;
+				if (first && plain === "coproc") {
+					this.skip(COPROC_NAME);
+					continue;
+				}
+				if (first && plain === "time" && this.skip(TIMED_GROUP)) continue;
+				if (first && plain === "function") {
+					this.blanks();
+					functionName = literal(this.word());
+					const parens = /^\s*\(\s*\)/.exec(src.slice(this.pos, this.pos + 80));
+					if (parens) this.pos += parens[0].length;
+					continue;
+				}
+				if (first && src.startsWith("[[", start) && this.pos === start + 2) {
+					this.condition(command(), word);
+					continue;
+				}
+				if (first && Object.hasOwn(CLOSING_WORD, plain)) {
+					const header = [];
+					if (plain === "for" || plain === "select" || plain === "case") {
+						this.header(header, plain === "case");
+					}
+					const inner = this.list(CLOSING_WORD[plain]);
+					group(inner, { keyword: plain, header });
+					continue;
+				}
+				const assignment = !cur?.words.length && isAssignment(word);
+				if (next === "(" && isAssignment(word)) {
+					this.pos++;
+					word.push({ type: "array", words: this.arrayWords() });
+				}
+				(assignment ? command().assigns : command().words).push(word);
+			}
+		}
+		endStage();
+		if (stages.length) list.push({ op, stages, end: "" });
+		this.level--;
+		this.depth--;
+		return list;
+	}
+
+	/** Step over what `re` (sticky) matches here; false when it does not. */
+	skip(re) {
+		re.lastIndex = this.pos;
+		const m = re.exec(this.src);
+		if (m) this.pos += m[0].length;
+		return m !== null;
+	}
+
+	blanks() {
+		while (/[ \t\r]/.test(this.src[this.pos] ?? "")) this.pos++;
+	}
+
+	atProcessSub() {
+		return /^[<>]\(/.test(this.src.slice(this.pos, this.pos + 2));
+	}
+
+	/** The words after `for`/`case`, up to the separator or the `in` of a case. */
+	header(words, isCase) {
+		for (;;) {
+			this.blanks();
+			const c = this.src[this.pos];
+			if (c === undefined || c === ";" || c === "\n") return;
+			const end = c === "(" ? this.arithmeticEnd(this.pos) : -1;
+			if (end > 0) {
+				words.push(this.textWord(this.src.slice(this.pos + 2, end - 2)));
+				this.pos = end;
+				continue;
+			}
+			const start = this.pos;
+			const word = this.word();
+			if (this.pos === start) return;
+			words.push(word);
+			if (isCase && this.src.slice(start, this.pos) === "in") return;
+		}
+	}
+
+	/** `[[ … ]]`: inside it `<`, `>`, `|` and brackets are not shell operators. */
+	condition(cmd, open) {
+		cmd.words.push(open);
+		while (this.pos < this.src.length) {
+			const c = this.src[this.pos];
+			if (/\s/.test(c)) {
+				this.pos++;
+				continue;
+			}
+			const start = this.pos;
+			const word = this.word();
+			if (this.pos === start) {
+				this.pos++;
+				continue;
+			}
+			cmd.words.push(word);
+			if (this.src.slice(start, this.pos) === "]]") return;
+		}
+	}
+
+	arrayWords() {
+		const words = [];
+		while (this.pos < this.src.length) {
+			const c = this.src[this.pos];
+			if (c === ")") {
+				this.pos++;
+				return words;
+			}
+			const start = this.pos;
+			if (!/\s/.test(c)) words.push(this.word());
+			if (this.pos === start) this.pos++;
+		}
+		return words;
+	}
+
+	redirect(cmd) {
+		REDIRECT.lastIndex = this.pos;
+		const op = REDIRECT.exec(this.src)[0];
+		this.pos += op.length;
+		this.blanks();
+		const from = this.pos;
+		const redir = { op, target: this.word() };
+		cmd.redirs.push(redir);
+		if (op !== "<<" && op !== "<<-") return;
+		const raw = this.src.slice(from, this.pos);
+		this.pending.push({
+			redir,
+			tag: raw.replace(/\\(.)|['"]/g, "$1"),
+			literal: /['"\\]/.test(raw),
+			tabs: op === "<<-",
+		});
+	}
+
+	/** Bodies of the here-documents opened on the line that just ended. */
+	hereDocuments() {
+		for (const doc of this.pending.splice(0)) {
+			const start = this.pos;
+			let end = this.src.length;
+			let next = end;
+			for (let at = start; at < this.src.length; ) {
+				const eol = this.src.indexOf("\n", at);
+				const stop = eol < 0 ? this.src.length : eol;
+				let line = this.src.slice(at, stop).replace(/\r$/, "");
+				if (doc.tabs) line = line.replace(/^\t+/, "");
+				if (line === doc.tag) {
+					end = at;
+					next = Math.min(stop + 1, this.src.length);
+					break;
+				}
+				// `$(cat <<EOF … EOF)`: the bracket ends the document as well.
+				if (
+					this.level > 1 &&
+					line.startsWith(doc.tag) &&
+					/^\s*\)/.test(line.slice(doc.tag.length))
+				) {
+					end = at;
+					next = this.src.indexOf(")", at + doc.tag.length);
+					break;
+				}
+				at = stop + 1;
+			}
+			const body = this.src.slice(start, end);
+			doc.redir.body = doc.literal
+				? [{ type: "text", text: body, quoted: true }]
+				: this.textWord(body);
+			this.pos = next;
+		}
+	}
+
+	/**
+	 * One word; empty when the next character cannot start one. `atStart`: it is
+	 * where a command begins, so `!(` is a negated subshell and not a pattern.
+	 */
+	word(atStart = false) {
+		const { src } = this;
+		const parts = [];
+		const text = (value, quoted) => {
+			const last = parts.at(-1);
+			if (last?.type === "text" && last.quoted === quoted) last.text += value;
+			else parts.push({ type: "text", text: value, quoted });
+		};
+		while (this.pos < src.length) {
+			const c = src[this.pos];
+			if (c === "\\") {
+				const next = src[this.pos + 1];
+				if (next !== "\n") text(next ?? "", true);
+				this.pos += 2;
+			} else if (c === "'") {
+				const end = src.indexOf("'", this.pos + 1);
+				const stop = end < 0 ? src.length : end;
+				text(src.slice(this.pos + 1, stop), true);
+				this.pos = stop + 1;
+			} else if (c === '"') {
+				this.pos++;
+				text("", true);
+				parts.push(...this.quoted('"'));
+			} else if (c === "$" && src[this.pos + 1] === "'") {
+				this.pos += 2;
+				text(this.ansiC(), true);
+			} else if (c === "$" && src[this.pos + 1] === '"') {
+				this.pos++;
+			} else if (c === "$") {
+				parts.push(this.dollar(false));
+			} else if (c === "`") {
+				parts.push(this.backtick(false));
+			} else if (
+				this.atProcessSub() ||
+				(c === "=" && !parts.length && src[this.pos + 1] === "(")
+			) {
+				this.pos += 2;
+				parts.push({ type: "process", list: this.list(")") });
+			} else if (
+				c === "(" &&
+				parts.at(-1)?.quoted === false &&
+				/[?*+@!]$/.test(parts.at(-1).text ?? "")
+			) {
+				if (atStart && parts.length === 1 && parts[0].text === "!")
+					return parts;
+				const end = this.balanced(this.pos);
+				text(src.slice(this.pos, end), false);
+				this.pos = end;
+			} else if (META.test(c)) {
+				break;
+			} else {
+				text(c, false);
+				this.pos++;
+			}
+		}
+		this.pos = Math.min(this.pos, src.length);
+		return parts;
+	}
+
+	/** Double-quoted text up to `close`, or to the end when there is none. */
+	quoted(close = null) {
+		const { src } = this;
+		const parts = [];
+		let from = this.pos;
+		let value = "";
+		const flush = () => {
+			value += src.slice(from, this.pos);
+			if (value) parts.push({ type: "text", text: value, quoted: true });
+			value = "";
+		};
+		while (this.pos < src.length) {
+			const c = src[this.pos];
+			if (c === close) {
+				flush();
+				this.pos++;
+				return parts;
+			}
+			if (c === "\\" && /[$`"\\\n]/.test(src[this.pos + 1] ?? "")) {
+				value += src.slice(from, this.pos);
+				from = this.pos + (src[this.pos + 1] === "\n" ? 2 : 1);
+				this.pos += 2;
+			} else if (c === "$" || c === "`") {
+				flush();
+				parts.push(c === "$" ? this.dollar(true) : this.backtick(true));
+				from = this.pos;
+			} else {
+				this.pos++;
+			}
+		}
+		flush();
+		return parts;
+	}
+
+	/** Text that is expanded like a double-quoted string (here-document, `${x-…}`). */
+	textWord(text) {
+		return new ShellReader(text, this.depth).quoted();
+	}
+
+	ansiC() {
+		let value = "";
+		while (this.pos < this.src.length) {
+			const c = this.src[this.pos++];
+			if (c === "'") return value;
+			if (c !== "\\") {
+				value += c;
+				continue;
+			}
+			const code =
+				/^(?:x([\da-f]{1,2})|u([\da-f]{1,4})|U([\da-f]{1,6})|([0-7]{1,3}))/i.exec(
+					this.src.slice(this.pos, this.pos + 8),
+				);
+			if (code) {
+				const hex = code[1] ?? code[2] ?? code[3];
+				const n = hex ? Number.parseInt(hex, 16) : Number.parseInt(code[4], 8);
+				value += n <= 0x10ffff ? String.fromCodePoint(n) : "?";
+				this.pos += code[0].length;
+			} else {
+				const e = this.src[this.pos++] ?? "";
+				value += ANSI_C[e] ?? e;
+			}
+		}
+		return value;
+	}
+
+	backtick(quoted) {
+		const { src } = this;
+		let end = this.pos + 1;
+		while (end < src.length && src[end] !== "`")
+			end += src[end] === "\\" ? 2 : 1;
+		const body = src.slice(this.pos + 1, end).replace(/\\([\\`$])/g, "$1");
+		this.pos = Math.min(end + 1, src.length);
+		const list = new ShellReader(body, this.depth).list();
+		return { type: "command", list, quoted };
+	}
+
+	/** Everything that starts with a dollar sign. */
+	dollar(quoted) {
+		const { src } = this;
+		const rest = src.slice(this.pos + 1, this.pos + 200);
+		if (rest[0] === "(") {
+			const end = this.arithmeticEnd(this.pos + 1);
+			if (end > 0) {
+				const words = [this.textWord(src.slice(this.pos + 3, end - 2))];
+				this.pos = end;
+				return { type: "number", words };
+			}
+			this.pos += 2;
+			return { type: "command", list: this.list(")"), quoted };
+		}
+		if (rest[0] === "{") {
+			const end = this.balanced(this.pos + 1, quoted);
+			const body = src.slice(this.pos + 2, end - 1);
+			this.pos = end;
+			const m = /^(\w+|[@*#?$!-])([\s\S]*)$/.exec(body);
+			// `${#x}` is a length, everything else unusual cannot be told.
+			if (/^#\w+$/.test(body)) return { type: "number", words: [] };
+			const op = /^:?[-=+?]/.exec(m?.[2] ?? "")?.[0] ?? "";
+			return {
+				type: "variable",
+				name: m?.[1] ?? "",
+				op,
+				tail: m?.[2] ?? body,
+				arg: this.textWord((m?.[2] ?? body).slice(op.length)),
+				quoted,
+			};
+		}
+		const name = /^(?:[A-Za-z_]\w*|[\d@*#?$!-])/.exec(rest)?.[0];
+		if (!name) {
+			this.pos++;
+			return { type: "text", text: "$", quoted: true };
+		}
+		this.pos += 1 + name.length;
+		return { type: "variable", name, op: "", tail: "", arg: [], quoted };
+	}
+
+	/** End of `((…))` starting at `at`, or -1 when it is not arithmetic. */
+	arithmeticEnd(at) {
+		if (this.src[at] !== "(" || this.src[at + 1] !== "(") return -1;
+		let depth = 0;
+		for (let i = at; i < this.src.length; i++) {
+			const c = this.src[i];
+			if (c === "(") depth++;
+			else if (c === ")" && --depth === 1) {
+				return this.src[i + 1] === ")" ? i + 2 : -1;
+			}
+		}
+		return -1;
+	}
+
+	/** Position after the bracket that closes the one at `at`; quotes respected. */
+	balanced(at, inQuotes = false) {
+		const open = this.src[at];
+		const close = open === "(" ? ")" : "}";
+		let depth = 0;
+		for (let i = at; i < this.src.length; i++) {
+			const c = this.src[i];
+			if (c === "\\") i++;
+			else if (c === "'" && !inQuotes) {
+				const end = this.src.indexOf("'", i + 1);
+				if (end < 0) break;
+				i = end;
+			} else if (c === open) depth++;
+			else if (c === close && --depth === 0) return i + 1;
+		}
+		return this.src.length;
+	}
+}
+
+/** The text of a word that holds no variable or substitution. */
+const literal = (word) => word.map((part) => part.text ?? "").join("");
+
+const isAssignment = (word) =>
+	word[0]?.type === "text" &&
+	!word[0].quoted &&
+	/^[A-Za-z_]\w*\+?=/.test(word[0].text);
+
+/** Bash brace expansion on a pattern; `{1..3}` and quoted braces stay. */
+function expandBraces(pattern, budget = { left: 64 }) {
+	for (let i = 0; i < pattern.length; i++) {
+		if (pattern[i] === "\\") {
+			i++;
+			continue;
+		}
+		if (pattern[i] !== "{") continue;
+		const items = [];
+		let depth = 0;
+		let from = i + 1;
+		for (let j = i; j < pattern.length; j++) {
+			const c = pattern[j];
+			if (c === "\\") j++;
+			else if (c === "{") depth++;
+			else if (c === "," && depth === 1) {
+				items.push(pattern.slice(from, j));
+				from = j + 1;
+			} else if (c === "}" && --depth === 0) {
+				if (!items.length) break;
+				items.push(pattern.slice(from, j));
+				return items.flatMap((item) =>
+					--budget.left < 0
+						? [UNKNOWN]
+						: expandBraces(
+								pattern.slice(0, i) + item + pattern.slice(j + 1),
+								budget,
+							),
+				);
+			}
+		}
+	}
+	return [pattern];
+}
+
+/** Command words that run the command named in their own arguments. */
+const PREFIXES = {
+	sudo: { value: "ugpCcrtThUDRa", skip: 0 },
+	doas: { value: "uC", skip: 0 },
+	env: { value: "uCP", skip: 0 },
+	command: { value: "", skip: 0 },
+	builtin: { value: "", skip: 0 },
+	exec: { value: "a", skip: 0 },
+	nohup: { value: "", skip: 0 },
+	setsid: { value: "", skip: 0 },
+	time: { value: "fo", skip: 0 },
+	nice: { value: "n", skip: 0 },
+	ionice: { value: "cn", skip: 0 },
+	stdbuf: { value: "ioe", skip: 0 },
+	caffeinate: { value: "tw", skip: 0 },
+	timeout: { value: "ks", skip: 1 },
+	chroot: { value: "", skip: 1 },
+	busybox: { value: "", skip: 0 },
+	toybox: { value: "", skip: 0 },
+	noglob: { value: "", skip: 0 },
+	nocorrect: { value: "", skip: 0 },
+	repeat: { value: "", skip: 1 },
+	"{": { value: "", skip: 0 },
+	xargs: { value: "IRnPLsdEaJS", skip: 0 },
+};
+const LONG_WITH_VALUE = new Set([
+	...["--user", "--group", "--prompt", "--chdir", "--host", "--unset"],
+	...["--signal", "--kill-after", "--adjustment", "--class", "--classdata"],
+	...["--input", "--output", "--error", "--max-args", "--interval"],
+	...["--max-procs", "--delimiter", "--arg-file"],
+	...["--rcfile", "--init-file"],
+]);
+/** `su` and `sg` take a user or group before their options. */
+const SHELLS = new Set([
+	...["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "rbash"],
+	...["csh", "tcsh", "su", "sg"],
+]);
+/** Programs that take a command line as one argument in quotes. */
+const RUNNERS = new Set([
+	...["docker", "podman", "kubectl", "vagrant", "runuser", "script", "flock"],
+	...["tmux", "screen", "parallel", "entr", "nodemon", "concurrently"],
+	...["hyperfine", "npx", "npm", "pnpm", "yarn", "bunx"],
+]);
+/** Programs for which the name of another program is only text. */
+const NAMES_ONLY = new Set([
+	...["", "echo", "printf", "yes", "grep", "egrep", "fgrep", "rg", "ag", "ack"],
+	...["man", "which", "type", "whence", "where", "whereis", "whatis"],
+	...["apropos", "help", "info", "tldr", "history", "unalias", "test"],
+	...["[", "[[", ":", "true", "false", "ls", "cat", "less", "more", "head"],
+	...["tail", "tee", "touch", "mkdir", "cp", "mv", "ln", "sed", "awk", "jq"],
+	...["curl", "wget", "export", "local", "declare", "typeset", "readonly"],
+	...["unset", "read", "for", "hash", "file", "stat", "command"],
+	...["wc", "diff", "sort", "shasum", "rm", "chmod"],
+]);
+/** Programs the guards have rules for, as far as other commands start them. */
+const JUDGED =
+	/^(rm|git|chmod|dd|curl|wget2?|mkfs(\..+)?|sudo|doas|env|xargs|(ba|z|da|k)?sh)$/;
+/** Homebrew installs the GNU tools under names with a `g` in front. */
+const GNU_NAME =
+	/^g(rm|dd|chmod|chown|cat|head|tail|tee|echo|printf|base64|env|nice|nohup|stdbuf|time|timeout|xargs|find)$/;
+
+const CURRENT_BRANCH_COMMANDS = new Set([
+	"git branch --show-current",
+	"git rev-parse --abbrev-ref HEAD",
+	"git symbolic-ref --short HEAD",
+]);
+const MAX_VALUES = 64; // of one variable
+const MAX_STEPS = 20_000; // commands followed
+
+/**
+ * Name of the program a command word starts: no directory, no `.exe`, and in
+ * lower case, because `RM` starts rm on the usual macOS and Windows disks.
+ */
+const programName = (pattern) =>
+	shellText(pattern)
+		.replace(/^.*[\\/]/, "")
+		.replace(/\.exe$/i, "")
+		.toLowerCase()
+		.replace(GNU_NAME, "$1");
+
+/**
+ * The same for a word only the shell can tell. `$(which curl)` and `$CURL` name
+ * the program all the same.
+ */
+function nameOf(arg) {
+	const name = programName(arg.p);
+	if (!name.includes(UNKNOWN)) return name;
+	const words = arg.subs.flatMap((c) => c.texts.map(programName));
+	for (const v of arg.vars) words.push(...v.toLowerCase().split("_"));
+	const known = words.find((w) => JUDGED.test(w));
+	return known ?? (words.includes("shell") ? "sh" : name);
+}
+
+/** True for a program that runs the text it reads as shell commands. */
+export function isShellProgram(name) {
+	return SHELLS.has(name);
+}
+
+/** Index of the first argument that is not an option (or an option's value). */
+function skipOptions(args, value) {
+	let i = 0;
+	for (; i < args.length; i++) {
+		const a = shellText(args[i].p);
+		if (a === "--") return i + 1;
+		if (!/^[-+]./.test(a)) break; // `bash +e`
+		if (a.startsWith("--")) {
+			if (LONG_WITH_VALUE.has(a)) i++;
+			continue;
+		}
+		// In `-uroot` the value is attached, in `-u root` it is the next word.
+		const at = [...a].findIndex((c, k) => k > 0 && value.includes(c));
+		if (at === a.length - 1) i++;
+	}
+	return Math.min(i, args.length);
+}
+
+/** Value of the first option in `texts` that `re` matches (attached or next). */
+function optionValue(texts, re) {
+	const i = texts.findIndex((t) => re.test(t));
+	return i < 0 ? undefined : re.exec(texts[i])[1] || (texts[i + 1] ?? "");
+}
+
+/** The replacement string of an xargs command, if it uses one. */
+function xargsPlaceholder(texts) {
+	const optional = /^(?:-\w*i(.*)|--replace(?:=(.*))?)$/;
+	const m = texts.map((t) => optional.exec(t)).find(Boolean);
+	if (m) return m[1] || m[2] || "{}";
+	return optionValue(texts, /^-[0oprtx]*[IJ](.*)$/);
+}
+
+const union = (a, b) => [...new Set([...a, ...b])];
+
+/**
+ * Follows a parsed command without running anything and lists every program it
+ * starts, in order, including those in substitutions, `sh -c` strings, `xargs`
+ * and `find -exec`. Every branch is taken once. A variable has the value it was
+ * given last, and also the ones before when that assignment may be skipped.
+ *
+ * `ctx` is what a command finds: `state` (working directory and variables, which
+ * it may change), `piped` (commands whose output it reads) and `certain` (it
+ * runs in any case, not only behind `&&`, `||` or in a loop or condition).
+ */
+class ShellWalker {
+	constructor() {
+		this.depth = 0;
+		this.steps = 0;
+		this.functions = new Map(); // name -> body, or the words of an alias
+		this.running = new Set(); // functions and script files being followed
+		this.origins = new Map(); // variable -> commands its value came from
+		this.scripts = new Map(); // file written by this command -> its text
+	}
+
+	script(text, ctx) {
+		if (++this.depth > MAX_DEPTH) throw new Error("command nested too deeply");
+		const cmds = this.list(new ShellReader(text, this.depth).list(), ctx);
+		this.depth--;
+		return cmds;
+	}
+
+	/** The same context for something that runs in a shell of its own. */
+	apart(ctx) {
+		const { state } = ctx;
+		const own = { ...state, dirs: [...state.dirs], vars: new Map(state.vars) };
+		return { ...ctx, state: own };
+	}
+
+	list(list, ctx) {
+		return list.flatMap(({ op, stages, end }) => {
+			const own = end === "&" || stages.length > 1 ? this.apart(ctx) : ctx;
+			const certain = ctx.certain && op !== "&&" && op !== "||";
+			const cmds = [];
+			for (const node of stages.flat()) {
+				const piped = [...ctx.piped, ...cmds];
+				cmds.push(...this.node(node, { ...own, certain, piped }));
+			}
+			return cmds;
+		});
+	}
+
+	node(node, ctx) {
+		if (node.type === "simple") return this.simple(node, ctx);
+		if (node.type === "function") {
+			this.functions.set(node.name, node.body);
+			return this.node(node.body, this.apart(ctx));
+		}
+		const { keyword, header = [] } = node;
+		const own = node.subshell ? this.apart(ctx) : { ...ctx };
+		if (keyword && keyword !== "{") own.certain = false;
+		const cmds = header.flatMap((w) => this.substitutions(w, own));
+		if (keyword === "for" || keyword === "select") {
+			const name = shellText(this.expand(header[0] ?? [], own.state)[0] ?? "");
+			const values = header
+				.slice(2)
+				.flatMap((w) => this.expand(w, own.state))
+				.slice(0, MAX_VALUES);
+			own.state.vars.set(name, values.length ? values : [UNKNOWN]);
+		}
+		return [...cmds, ...this.list(node.list, own)];
+	}
+
+	/** Commands in the substitutions of a word, wherever they are nested. */
+	substitutions(word, ctx) {
+		return word.flatMap((part) => [
+			...(part.list ? this.list(part.list, this.apart(ctx)) : []),
+			...(part.arg ? this.substitutions(part.arg, ctx) : []),
+			...(part.words ?? []).flatMap((w) => this.substitutions(w, ctx)),
+		]);
+	}
+
+	/** Every pattern a word can stand for. */
+	expand(word, state, { assignment = false } = {}) {
+		let results = [""];
+		word.forEach((part, i) => {
+			let values;
+			if (part.type === "text") {
+				let text = part.quoted ? escapePattern(part.text) : part.text;
+				if (i === 0 && !part.quoted) {
+					if (text.startsWith("~/") || (text === "~" && word.length === 1)) {
+						text = escapePattern(homeDir()) + text.slice(1);
+						// `~name` is the home of somebody else.
+					} else if (text.startsWith("~")) text = UNKNOWN + text;
+				}
+				values = [text];
+			} else {
+				values = this.values(part, state);
+				if (!part.quoted && !assignment) {
+					// Outside quotes the value is split, and its `*` is a pattern again.
+					values = values.map((v) =>
+						v.replace(/[ \t\n]+/g, FIELD_BREAK).replace(/\\([*?[\]])/g, "$1"),
+					);
+				}
+			}
+			results = results
+				.flatMap((r) => values.map((v) => r + v))
+				.map((r) => (r.length > MAX_LENGTH ? UNKNOWN : r));
+			// Too many to list: one that says nothing, never a part of them.
+			if (results.length > MAX_VALUES) results = [UNKNOWN];
+		});
+		if (assignment) return results.map((r) => r.replaceAll(FIELD_BREAK, " "));
+		const isQuoted = word.some((p) => p.quoted && p.type === "text");
+		return results
+			.flatMap((r) => expandBraces(r))
+			.flatMap((r) => r.split(FIELD_BREAK))
+			.filter((r) => r !== "" || isQuoted);
+	}
+
+	values(part, state) {
+		if (part.type === "number") return ["0"];
+		if (part.type === "command") return this.output(part.list, state);
+		if (part.type !== "variable") return [UNKNOWN];
+		const { name, op, tail } = part;
+		const known = this.variable(name, state);
+		if (/^:?[-=+]$/.test(op)) {
+			let other = this.expand(part.arg, state, { assignment: true });
+			if (!part.quoted) {
+				const home = () => escapePattern(homeDir());
+				other = other.map((v) => v.replace(/^\\~(?=\/|$)/, home));
+			}
+			const own = op.endsWith("+") ? [""] : (known ?? []).filter(Boolean);
+			const values = union(own, other);
+			if (op.endsWith("=")) state.vars.set(name, values);
+			return values;
+		}
+		// `${x%/}` names the same path as `$x`, `${x[@]}` is a whole array.
+		const same = !tail || /^:?\?/.test(tail) || /^(%%?\/|\[[@*]\])$/.test(tail);
+		return (same && known) || [UNKNOWN];
+	}
+
+	variable(name, state) {
+		if (state.vars.has(name)) return state.vars.get(name);
+		if (name === "PWD") return [escapePattern(state.cwd)];
+		if (name === "HOME") return [escapePattern(homeDir())];
+		return null;
+	}
+
+	/** What a substitution prints, for the few commands where that is certain. */
+	output(list, state) {
+		const nodes = list.flatMap((p) => p.stages.flat());
+		if (nodes.length !== 1 || nodes[0].type !== "simple") return [UNKNOWN];
+		const { words, redirs } = nodes[0];
+		const line = words.flatMap((w) => this.expand(w, state)).join(" ");
+		if (line === "cat" && redirs[0]?.body) {
+			return this.expand(redirs[0].body, state, { assignment: true });
+		}
+		const said =
+			/^(?:echo(?: -[neE]+)*|printf(?: %[sbq](?:\\\\n)?)?) (.*)$/s.exec(line);
+		if (said) return [said[1]];
+		if (line === "pwd") return [escapePattern(state.cwd)];
+		return [CURRENT_BRANCH_COMMANDS.has(line) ? "HEAD" : UNKNOWN];
+	}
+
+	assign(word, { state, certain }, from) {
+		const [head, ...rest] = word;
+		const [, name, plus, value] = /^(\w+)(\+?)=([\s\S]*)$/.exec(head.text);
+		const parts = value
+			? [{ type: "text", text: value, quoted: false }, ...rest]
+			: rest;
+		const array = parts.find((p) => p.type === "array");
+		const before = this.variable(name, state) ?? [];
+		let values = array
+			? [array.words.flatMap((w) => this.expand(w, state)).join(FIELD_BREAK)]
+			: this.expand(parts, state, { assignment: true });
+		if (plus && before.length) {
+			const gap = array ? FIELD_BREAK : "";
+			values = before.flatMap((b) => values.map((v) => b + gap + v));
+		}
+		if (!certain) values = union(before, values);
+		const long = values.some((v) => v.length > MAX_LENGTH);
+		state.vars.set(
+			name,
+			long || values.length > MAX_VALUES ? [UNKNOWN] : values,
+		);
+		if (from.length) {
+			this.origins.set(name, union(this.origins.get(name) ?? [], from));
+		}
+	}
+
+	simple(node, ctx) {
+		if (++this.steps > MAX_STEPS) throw new Error("command too long to follow");
+		const { state } = ctx;
+		const nested = [];
+		/** The commands a word gets its text from, here or through a variable. */
+		const subsOf = (word) => {
+			const subs = this.substitutions(word, ctx);
+			nested.push(...subs);
+			for (const { type, name } of word) {
+				if (type === "variable") subs.push(...(this.origins.get(name) ?? []));
+			}
+			return subs;
+		};
+		for (const word of node.assigns) {
+			const subs = subsOf(word);
+			if (!node.words.length) this.assign(word, ctx, subs);
+		}
+		const args = node.words.flatMap((word) => {
+			const subs = subsOf(word);
+			const vars = word.filter((p) => p.type === "variable").map((p) => p.name);
+			return this.expand(word, state).map((p) => ({ p, subs, vars }));
+		});
+		const redirs = node.redirs.map(({ op, target, body }) => ({
+			op,
+			subs: subsOf(body ?? target),
+			targets: body ? [] : this.expand(target, state).map(shellText),
+			text:
+				body && shellText(this.expand(body, state, { assignment: true })[0]),
+		}));
+		// `export NAME=value` keeps the value a word in quotes would lose.
+		const declares = /^(export|local|declare|typeset|readonly)$/;
+		if (args.length && declares.test(shellText(args[0].p))) {
+			for (const word of node.words) {
+				if (isAssignment(word)) this.assign(word, ctx, subsOf(word));
+			}
+		}
+		return [...nested, ...this.run(args, { ...ctx, redirs })];
+	}
+
+	/** One command line after expansion: the program it starts, and theirs. */
+	run(args, ctx) {
+		let rest = args;
+		let { sudo = false, xargs = false } = ctx;
+		let own = ctx;
+		while (rest.length) {
+			const name = nameOf(rest[0]);
+			const prefix = Object.hasOwn(PREFIXES, name) ? PREFIXES[name] : null;
+			if (!prefix) break;
+			const options = rest.slice(1);
+			const given = options.slice(0, skipOptions(options, prefix.value));
+			const texts = given.map((a) => shellText(a.p));
+			// `command -v rm` asks, it does not run.
+			if (name === "command" && texts.some((t) => /^-\w*[vV]/.test(t))) break;
+			sudo ||= name === "sudo" || name === "doas";
+			xargs ||= name === "xargs";
+			let next = options.slice(given.length);
+			if (name === "env") {
+				const split = texts.findIndex((t) => /^(-\w*S|--split-string)/.test(t));
+				if (split >= 0) {
+					const joined = [
+						...texts.slice(split),
+						...next.map((a) => shellText(a.p)),
+					]
+						.join(" ")
+						.replace(/^(-\w*S|--split-string=?)\s*/, "");
+					return this.script(joined, this.apart(own));
+				}
+			}
+			if (name === "env" || name === "sudo") {
+				const chdir =
+					name === "env" ? /^-[i0v]*C(.*)$/ : /^-[A-Zbeikns]*D(.*)$/;
+				const dir =
+					optionValue(texts, chdir) ??
+					optionValue(texts, /^--chdir(?:=(.*))?$/);
+				if (dir !== undefined) {
+					own = this.apart(own);
+					own.state.cwd = resolve(own.state.cwd, dir);
+				}
+				while (/^\w+=/.test(shellText(next[0]?.p ?? ""))) next = next.slice(1);
+			}
+			next = next.slice(prefix.skip);
+			if (!next.length) {
+				// `sudo -s` and `sudo -i` start a shell of their own.
+				const shell =
+					sudo && texts.some((t) => /^-\w*[si]|^--(shell|login)$/.test(t));
+				if (!shell) break;
+				next = [{ p: "sh", subs: [], vars: [] }];
+			}
+			if (name === "xargs") {
+				// What it reads is put in place of a string, or added at the end.
+				const mark = xargsPlaceholder(texts);
+				if (mark) {
+					const source = [...mark].map(
+						(c) => `\\\\?${c.replace(/[^\w\s]/g, "\\$&")}`,
+					);
+					const re = new RegExp(source.join(""), "g");
+					next = next.map((a) => ({ ...a, p: a.p.replace(re, UNKNOWN) }));
+				} else next = [...next, { p: UNKNOWN, subs: [], vars: [] }];
+			}
+			rest = next;
+		}
+		if (!rest.length && !ctx.redirs.length) return [];
+		const word = rest.length ? shellText(rest[0].p) : "";
+		const cmd = {
+			name: rest.length ? nameOf(rest[0]) : "",
+			args: rest.slice(1),
+			texts: rest.slice(1).map((a) => shellText(a.p)),
+			cwd: own.state.cwd,
+			redirs: ctx.redirs,
+			upstream: ctx.piped,
+			sudo,
+			xargs,
+		};
+		const cmds = [cmd, ...this.call(word, cmd, own)];
+		cmds.push(...this.runFile(word, own));
+		this.remember(cmd);
+		cmds.push(...this.effects(cmd, own));
+		return cmds;
+	}
+
+	/** Keeps the text of `echo … > file` and `cat > file <<EOF`. */
+	remember({ name, redirs, texts, upstream }) {
+		if (!/^(echo|printf|cat|tee)$/.test(name)) return;
+		const files = redirs
+			.filter((r) => r.op.includes(">"))
+			.flatMap((r) => r.targets);
+		if (name === "tee") files.push(...texts);
+		const said = [...saidText({ name, redirs, texts })];
+		const text = [...said, ...upstream.flatMap(saidText)].join("\n");
+		if (!text) return;
+		for (const file of files) {
+			const key = resolve("/", file);
+			const before = this.scripts.get(key);
+			this.scripts.set(key, before ? `${before}\n${text}` : text);
+		}
+	}
+
+	/** Commands in a file with the text that an earlier part gave it. */
+	runFile(path, ctx) {
+		const file = resolve("/", path);
+		if (!this.scripts.has(file) || this.running.has(file)) return [];
+		this.running.add(file);
+		const cmds = this.script(this.scripts.get(file), ctx);
+		this.running.delete(file);
+		return cmds;
+	}
+
+	/** The body of a function or an alias defined earlier in the command. */
+	call(word, cmd, ctx) {
+		const body = this.functions.get(word);
+		if (!body || this.running.has(word)) return [];
+		this.running.add(word);
+		const cmds = Array.isArray(body)
+			? this.run([...body, ...cmd.args], ctx)
+			: this.node(body, { ...ctx, certain: false });
+		this.running.delete(word);
+		return cmds;
+	}
+
+	/** What a command changes for the next ones, and the commands it starts. */
+	effects(cmd, ctx) {
+		const { state } = ctx;
+		const { name, args, texts } = cmd;
+		// A script given as an argument reads what its own command would read.
+		const stdin = { ...cmd, name: "cat", args: [], texts: [] };
+		const inner = (text) =>
+			this.script(text, {
+				...this.apart(ctx),
+				piped: [...cmd.upstream, stdin],
+			});
+		const joined = (list) => list.map((a) => shellText(a.p)).join(" ");
+		if (name === "cd" || name === "pushd") {
+			this.changeDir(texts, state, name === "pushd");
+		} else if (name === "popd") {
+			state.cwd = state.dirs.pop() ?? state.cwd;
+		} else if (/^(unset|read|mapfile|readarray|getopts)$/.test(name)) {
+			for (const t of texts) if (/^\w+$/.test(t)) state.vars.set(t, [UNKNOWN]);
+		} else if (name === "printf" && texts[0] === "-v") {
+			state.vars.set(texts[1], [UNKNOWN]);
+		} else if (name === "eval") {
+			return this.script(texts.join(" "), ctx);
+		} else if (name === "trap") {
+			return inner(texts.find((t) => t !== "--") ?? "");
+		} else if (name === "alias") {
+			return texts.flatMap((t) => {
+				const m = /^([^=]+)=(.+)$/s.exec(t);
+				if (!m) return [];
+				const words = m[2].trim().split(/\s+/);
+				this.functions.set(
+					m[1],
+					words.map((w) => ({ p: escapePattern(w), subs: [], vars: [] })),
+				);
+				return inner(m[2]);
+			});
+		} else if (name === "ssh") {
+			const rest = args.slice(skipOptions(args, "BbcDEeFIiJLlmOopQRSWw") + 1);
+			// Without a command it runs what it reads.
+			return rest.length ? inner(joined(rest)) : inputText(cmd).flatMap(inner);
+		} else if (name === "watch") {
+			const rest = args.slice(skipOptions(args, "nq"));
+			const direct = texts.some((t) => /^(-\w*x\w*|--exec)$/.test(t));
+			return direct ? this.run(rest, this.apart(ctx)) : inner(joined(rest));
+		} else if (name === "at" || name === "batch") {
+			return inputText(cmd).flatMap(inner);
+		} else if (name === "find") {
+			return this.findActions(cmd, ctx);
+		} else if (name === "git") {
+			return gitScripts(cmd).flatMap(inner);
+		} else if (name === "source" || name === ".") {
+			const said = args[0]?.subs.flatMap(saidText) ?? [];
+			const read = texts[0] === "/dev/stdin" ? inputText(cmd) : [];
+			return [
+				...[...said, ...read].flatMap((text) => this.script(text, ctx)),
+				...this.runFile(texts[0] ?? "", ctx),
+			];
+		} else if (isShellProgram(name)) {
+			// `echo 'command' | xargs -I{} sh -c '{}'`
+			const more = cmd.xargs ? cmd.upstream.flatMap(saidText) : [];
+			const { file } = shellOperands(cmd);
+			const files = [
+				...(file ? [shellText(file.p)] : []),
+				...cmd.redirs.flatMap((r) => (r.op === "<" ? r.targets : [])),
+				...cmd.upstream.flatMap((c) => (c.name === "cat" ? c.texts : [])),
+			];
+			return [
+				...[...shellInput(cmd), ...more].flatMap(inner),
+				...files.flatMap((path) => this.runFile(path, this.apart(ctx))),
+			];
+		} else if (cmd.xargs && name.includes(UNKNOWN)) {
+			return cmd.upstream.flatMap(saidText).flatMap(inner);
+		} else if (!NAMES_ONLY.has(name)) {
+			return this.startedBy(cmd, ctx, inner);
+		}
+		return [];
+	}
+
+	/** `docker exec app rm …`: a program that starts the one in its arguments. */
+	startedBy({ name, args, texts, redirs, upstream }, ctx, inner) {
+		const quoted = RUNNERS.has(name)
+			? texts.filter((t) => /\s/.test(t.trim()))
+			: [];
+		const at = args.findIndex((a) => JUDGED.test(programName(a.p)));
+		const direct =
+			at < 0
+				? []
+				: this.run(args.slice(at), {
+						...this.apart(ctx),
+						// Its own input counts where it is text; a download that a
+						// program like `tee bash` reads is not run.
+						redirs: redirs.filter((r) => r.op.startsWith("<<")),
+						piped: upstream.filter((c) => saidText(c).length),
+						sudo: false,
+						xargs: false,
+					});
+		return [...quoted.flatMap(inner), ...direct];
+	}
+
+	/** `cd` and `pushd`; into a directory that is not there they change nothing. */
+	changeDir(texts, state, push) {
+		const to = texts.find((t) => t === "-" || !/^-./.test(t));
+		const before = state.cwd;
+		const next = to === "-" ? state.previous : resolve(before, to ?? homeDir());
+		if (push) state.dirs.push(before);
+		state.previous = before;
+		if (statSync(next, { throwIfNoEntry: false })?.isDirectory())
+			state.cwd = next;
+	}
+
+	findActions({ args, texts }, ctx) {
+		const cmds = [];
+		for (let i = 0; i < args.length; i++) {
+			if (!/^-(exec|ok)(dir)?$/i.test(texts[i])) continue;
+			const from = i + 1;
+			while (i < args.length && texts[i] !== ";" && texts[i] !== "+") i++;
+			const command = args
+				.slice(from, i)
+				.map((arg) => ({ ...arg, p: arg.p.replace(/\\?\{\\?\}/g, UNKNOWN) }));
+			cmds.push(...this.run(command, { ...this.apart(ctx), redirs: [] }));
+		}
+		return cmds;
+	}
+}
+
+/** Shell commands in the arguments of git: aliases, foreach, filters. */
+function gitScripts({ texts }) {
+	return texts.flatMap((t, i) => {
+		const rest = texts.slice(i + 1);
+		const named = /^alias\./.test(texts[i - 1] ?? "");
+		const alias = (named ? /^!(.+)$/s : /^alias\.[^=]*=!(.+)$/s).exec(t);
+		if (alias) return [alias[1]];
+		if (t === "foreach" && texts.includes("submodule")) {
+			return [rest.join(" ").replace(/^--\w+ /, "")];
+		}
+		if (t === "run" && texts.includes("bisect")) return [rest.join(" ")];
+		const option = /^--(?:[a-z]+-filter|exec)(?:=(.*))?$/s.exec(t);
+		if (option) return [option[1] ?? rest[0] ?? ""];
+		return t === "-x" && texts.includes("rebase") ? [rest[0] ?? ""] : [];
+	});
+}
+
+/** The `-c` string and the script operand of a shell, as argument objects. */
+export function shellOperands({ name, args, texts }) {
+	const named = name === "su" || name === "sg";
+	const long = texts.findIndex((t) => t.startsWith("--command="));
+	if (long >= 0) {
+		const code = args[long];
+		return { code: { ...code, p: code.p.slice("--command=".length) } };
+	}
+	const at = texts.findIndex((t) => /^(-\w*c\w*|--command)$/.test(t));
+	const options = named ? args.length : skipOptions(args, "oO");
+	if (at >= 0 && (named || at < options)) {
+		const rest = args.slice(at + 1);
+		return { code: rest[skipOptions(rest, "oO")] };
+	}
+	const reads = texts.slice(0, options).some((t) => /^-\w*s/.test(t));
+	const file = named || reads ? undefined : args[options];
+	const isStdin = file && /^(-|\/dev\/(stdin|fd\/0))$/.test(shellText(file.p));
+	return { file: isStdin ? undefined : file };
+}
+
+/** What a command prints, where its own text says so. */
+function saidText({ name, texts, redirs }) {
+	if (/^(echo|printf|yes)$/.test(name)) {
+		const said = texts.filter((t) => !/^-[neE]+$/.test(t));
+		return [said.join(" ").replace(/\\n/g, "\n")];
+	}
+	// Here-documents and here-strings.
+	return redirs.flatMap((r) => (r.op === "<<<" ? r.targets : (r.text ?? [])));
+}
+
+/** Text that reaches the standard input of a command. */
+const inputText = (cmd) => [
+	...saidText({ ...cmd, name: "" }),
+	...cmd.upstream.flatMap(saidText),
+];
+
+/** Text a shell program is certain to run: its `-c` string, or what it reads. */
+function shellInput(cmd) {
+	const { code, file } = shellOperands(cmd);
+	if (code) return [shellText(code.p)];
+	return file ? file.subs.flatMap(saidText) : inputText(cmd);
+}
+
+const homeDir = () => process.env.HOME || homedir();
+
+/**
+ * The programs a command line starts, in order. Each has its `name` (no
+ * directory), its `args` as patterns with the commands of their substitutions,
+ * the same arguments as plain `texts`, the directory it starts in (`cwd`), its
+ * redirections, what is piped into it (`upstream`), and whether it runs through
+ * sudo or xargs. Throws for a command that is nested too deeply or too long.
+ * @param {string} command
+ * @param {string} cwd  directory the command starts in
+ */
+export function analyzeCommand(command, cwd) {
+	const state = { cwd, previous: cwd, dirs: [], vars: new Map() };
+	const ctx = { state, piped: [], certain: true };
+	return new ShellWalker().script(String(command), ctx);
+}
+
+const GIT_WITH_VALUE =
+	/^(-c|--namespace|--config-env|--super-prefix|--attr-source|--work-tree)$/;
+
+/**
+ * Reads a `git` command: the subcommand, its arguments, and the directory it
+ * works in after `-C` and `--git-dir`. One that does not exist or cannot be told
+ * is ignored: judge the repository at hand rather than guess. Null for any other
+ * program.
+ */
+export function gitCall({ name, args, texts, cwd }) {
+	if (name !== "git") return null;
+	let dir = cwd;
+	let i = 0;
+	for (; i < texts.length && texts[i].startsWith("-"); i++) {
+		const given = /^--git-dir=(.*)$/s.exec(texts[i])?.[1];
+		if (given !== undefined) dir = resolve(dir, given);
+		else if (/^(-C|--git-dir)$/.test(texts[i])) {
+			dir = resolve(dir, texts[++i] ?? "");
+		} else if (GIT_WITH_VALUE.test(texts[i])) i++;
+	}
+	return {
+		sub: texts[i] ?? "",
+		args: args.slice(i + 1),
+		texts: texts.slice(i + 1),
+		dir: existsSync(dir) ? dir : cwd,
+	};
+}
+
+/** Branches no push may delete, overwrite or, for the first three, bypass. */
+export const isProtectedBranch = (name) =>
+	/^(main|master|production|release\/.*)$/s.test(name);
+
+/**
+ * The branch a `git switch`/`git checkout` moves to: `name`, and whether it is
+ * created there. Null when the command moves to none.
+ */
+export function switchTarget({ sub, texts }) {
+	if (sub !== "switch" && sub !== "checkout") return null;
+	const long = /^--(create|force-create|orphan)(?:=(.*))?$/;
+	const short = sub === "switch" ? /^-\w*?[cC](.*)$/ : /^-\w*?[bB](.*)$/;
+	for (let i = 0; i < texts.length; i++) {
+		if (texts[i] === "--") return null;
+		if (/^(-d|--detach)$/.test(texts[i])) return { name: "", created: true };
+		const m = long.exec(texts[i]);
+		const value = m ? m[2] : short.exec(texts[i])?.[1];
+		if (value !== undefined || m) {
+			return { name: value || (texts[i + 1] ?? ""), created: true };
+		}
+		if (texts[i] === "-" || !texts[i].startsWith("-")) {
+			// `git checkout <commit> <path>…` restores files.
+			const paths = texts
+				.slice(i + 1)
+				.some((t) => !/^-./.test(t) || t === "--");
+			const restores = paths && sub === "checkout";
+			return restores ? null : { name: texts[i], created: false };
+		}
+	}
+	return null;
+}
+
+/**
+ * What a `git push` does to the branches at the other end.
+ *
+ * `updates` has one entry per destination branch: `dst` (UNKNOWN for a name
+ * that cannot be told, "*" for every branch), `src` (the branch or revision
+ * that goes there, "" for a deletion), `force` and `remove`. `plainForce` says
+ * that the push overwrites without the check --force-with-lease makes.
+ * @param {string[]} texts  arguments after `push`
+ * @param {string} current  the branch that is checked out
+ */
+export function pushPlan(texts, current) {
+	let plain = false;
+	let lease = false;
+	let remove = false;
+	let every = false;
+	let mirror = false;
+	let tagsOnly = false;
+	const operands = [];
+	for (let i = 0; i < texts.length; i++) {
+		const t = texts[i];
+		if (t === "--") {
+			operands.push(...texts.slice(i + 1));
+			break;
+		}
+		if (t.startsWith("--")) {
+			if (t === "--force") plain = true;
+			else if (t === "--no-force") plain = false;
+			else if (t === "--no-force-with-lease") lease = false;
+			// git accepts a long option cut short where it stays unambiguous.
+			else if (/^--force-w/.test(t)) lease = true;
+			else if (/^--de/.test(t)) remove = true;
+			else if (/^--(al|b)/.test(t)) every = true;
+			else if (/^--m/.test(t)) mirror = true;
+			else if (t === "--tags") tagsOnly = true;
+			else if (/^--(push-option|repo|receive-pack|exec)$/.test(t)) i++;
+		} else if (/^-./.test(t)) {
+			const option = t.indexOf("o"); // `-o` takes a value
+			const flags = option < 0 ? t : t.slice(0, option);
+			if (flags.includes("f")) plain = true;
+			if (flags.includes("d")) remove = true;
+			if (option === t.length - 1) i++;
+		} else operands.push(t);
+	}
+	const force = plain || lease;
+	const branch = (ref) =>
+		ref === "HEAD" || ref === "@"
+			? current
+			: ref.replace(/^(refs\/)?heads\//, "");
+	const updates = [];
+	const refspecs = operands.slice(1);
+	for (let i = 0; i < refspecs.length; i++) {
+		if (refspecs[i] === "tag") {
+			i++; // `tag v1` names a tag
+			continue;
+		}
+		if (refspecs[i].startsWith("^")) continue;
+		const plus = refspecs[i].startsWith("+");
+		const spec = plus ? refspecs[i].slice(1) : refspecs[i];
+		if (plus) plain = true;
+		const colon = spec.indexOf(":");
+		const src = colon < 0 ? spec : spec.slice(0, colon);
+		let dst = colon < 0 ? spec : spec.slice(colon + 1) || src;
+		if (spec === ":" || dst.includes("*")) dst = "*";
+		if (/^refs\/(?!heads\/)/.test(dst)) continue;
+		updates.push({
+			dst: dst === "*" ? "*" : branch(dst),
+			src: spec === ":" ? "*" : branch(src),
+			force: force || plus,
+			remove: remove || (colon === 0 && spec !== ":"),
+		});
+	}
+	if (every || mirror) {
+		updates.push({
+			dst: "*",
+			src: "*",
+			force: force || mirror,
+			remove: mirror,
+		});
+	} else if (!refspecs.length && !tagsOnly) {
+		updates.push({ dst: current, src: current, force, remove });
+	}
+	return { updates, plainForce: plain || mirror };
+}
+
+// ─── Writes under <project>/.claude: never through a link ───
+//
+// A project can carry symbolic links (git stores them), and hooks run before
+// anyone has looked at the checkout. A write, truncate or delete that goes
+// through a link lands on whatever the link names: another directory of the
+// user's, a file outside the project. So before a hook changes anything under
+// .claude, every directory from .claude down to the target has to be a real
+// directory and the target itself absent or a regular file. Where that does
+// not hold, that one action is skipped and the hook carries on. Reads are not
+// covered, except for the log files this module rewrites.
+
+// Not defined on Windows; there the lstat checks below are all there is.
+const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+
+/** lstat (the entry itself, never what a link names), or null if it fails. */
+function lstatOrNull(path) {
+	try {
+		return lstatSync(path);
+	} catch {
+		return null;
+	}
+}
+
+function closeQuietly(fd) {
+	if (fd === undefined) return;
+	try {
+		closeSync(fd);
+	} catch {
+		/* no-op */
+	}
+}
+
+/**
+ * The directories that have to be real before anything is changed in `dir`,
+ * outermost first: every level from the nearest `.claude` in the path down to
+ * `dir`. The path is all there is to go by (lib/ passes directories of other
+ * projects). One that does not run through a `.claude` has nothing to anchor
+ * on, and only `dir` itself is checked.
+ */
+function levelsFromClaude(dir) {
+	const full = resolve(dir);
+	const levels = [];
+	for (let p = full; ; p = dirname(p)) {
+		levels.unshift(p);
+		if (basename(p) === ".claude") return levels;
+		if (dirname(p) === p) return [full];
+	}
+}
+
+/**
+ * True when `dir`, and every directory from `.claude` down to it, is a real
+ * directory (lstat: a link to a directory does not count). With `create`,
+ * missing levels are made one at a time below levels already checked, so
+ * nothing is created through a link. Never throws.
+ */
+export function linkFreeDir(dir, { create = false } = {}) {
+	try {
+		for (const level of levelsFromClaude(dir)) {
+			let st = lstatOrNull(level);
+			if (!st && create) {
+				try {
+					// `recursive` only has an effect above .claude and for a path
+					// without one: the `mkdir -p` these helpers always did there.
+					mkdirSync(level, { recursive: true });
+				} catch {
+					/* the lstat below decides */
+				}
+				st = lstatOrNull(level);
+			}
+			if (!st?.isDirectory()) return false;
+		}
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * True when `file` may be created, written, replaced or removed: its
+ * directory passes linkFreeDir() and the entry itself is absent or a regular
+ * file. A link (dangling or not), a directory or a special file is not.
+ */
+export function linkFreeFile(file, { create = false } = {}) {
+	if (!linkFreeDir(dirname(file), { create })) return false;
+	const st = lstatOrNull(file);
+	return !st || st.isFile();
+}
+
+/**
+ * Write `text` to `file` under the rule above, replacing the content or, with
+ * `append`, adding to it. Missing directories are created. Returns whether it
+ * was written. Never throws.
+ */
+export function writeLinkFree(file, text, { append = false } = {}) {
+	if (!linkFreeFile(file, { create: true })) return false;
+	let fd;
+	try {
+		// O_NOFOLLOW has the kernel refuse a link at the last step, so one put
+		// there after the check above is not written through either.
+		fd = openSync(
+			file,
+			fsConstants.O_WRONLY |
+				fsConstants.O_CREAT |
+				(append ? fsConstants.O_APPEND : fsConstants.O_TRUNC) |
+				O_NOFOLLOW,
+			0o666,
+		);
+		writeFileSync(fd, text, "utf-8");
+		return true;
+	} catch {
+		return false;
+	} finally {
+		closeQuietly(fd);
+	}
+}
+
+/**
+ * Remove `file` when it is a regular file reached through real directories.
+ * Returns whether it was removed. Never throws.
+ */
+export function removeLinkFree(file) {
+	try {
+		if (!linkFreeDir(dirname(file))) return false;
+		if (!lstatOrNull(file)?.isFile()) return false;
+		unlinkSync(file);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Text of `file` when it is a regular file reached through real directories,
+ * else null. For the logs below: what is counted or rewritten is the log
+ * itself, never the file a link names.
+ */
+function readLinkFree(file) {
+	if (!linkFreeDir(dirname(file))) return null;
+	if (!lstatOrNull(file)?.isFile()) return null;
+	let fd;
+	try {
+		fd = openSync(file, fsConstants.O_RDONLY | O_NOFOLLOW);
+		return readFileSync(fd, "utf-8");
+	} catch {
+		return null;
+	} finally {
+		closeQuietly(fd);
+	}
+}
+
 /**
  * Keep a runtime directory out of version control by dropping a self-ignoring
  * .gitignore into it ("*" also matches the .gitignore itself, so the directory
  * disappears from `git status` entirely). Logs record commands and file
  * paths, backups hold copies of edited files; neither belongs in a commit and
  * a project is not guaranteed to ignore them. Never overwrites an existing
- * file. Fails silently.
+ * file, and writes only into a real directory (see linkFreeDir). Fails
+ * silently.
  */
 export function ignoreRuntimeDir(dir) {
+	if (!linkFreeDir(dir, { create: true })) return;
 	const file = join(dir, ".gitignore");
-	if (existsSync(file)) return;
+	// Whatever is at that name stays: the project's own file, or a link.
+	if (lstatOrNull(file)) return;
 	try {
-		mkdirSync(dir, { recursive: true });
 		writeFileSync(
 			file,
 			"# Created by badi: local runtime data, not for version control.\n*\n",
@@ -247,25 +1810,22 @@ export function ignoreRuntimeDir(dir) {
 }
 
 /**
- * Returns the log directory and file path, creating the directory if missing.
+ * Returns the path of a log file, creating the log directory if missing. The
+ * path is returned either way: where .claude or .claude/logs is not a real
+ * directory nothing is created, and appendLog()/truncateLog() decline it.
  */
 export function logPath(filename) {
 	const dir = join(projectRoot(), ".claude", "logs");
-	mkdirSync(dir, { recursive: true });
 	ignoreRuntimeDir(dir);
 	return join(dir, filename);
 }
 
 /**
- * Append a line to the log file (automatic newline). Fail silently on error.
+ * Append a line to the log file (automatic newline). Never through a link
+ * (see writeLinkFree). Fail silently on error.
  */
 export function appendLog(file, line) {
-	try {
-		mkdirSync(dirname(file), { recursive: true });
-		appendFileSync(file, `${line}\n`, "utf-8");
-	} catch {
-		/* no-op */
-	}
+	writeLinkFree(file, `${line}\n`, { append: true });
 }
 
 /**
@@ -302,40 +1862,50 @@ export function writeContextInjection(text, eventName = "UserPromptSubmit") {
 }
 
 /**
- * Return the file line count. 0 if missing.
+ * Return the file line count. 0 if missing, and 0 for anything that is not a
+ * regular file reached through real directories (see readLinkFree).
  * Normalizes CRLF/LF; a trailing empty line is not counted (finding #5).
  */
 export function lineCount(file) {
-	if (!existsSync(file)) return 0;
-	try {
-		const content = readFileSync(file, "utf-8");
-		if (content.length === 0) return 0;
-		const matches = content.match(/\n/g);
-		const newlines = matches ? matches.length : 0;
-		// If the last character is \n, line count = \n count
-		// Otherwise the last line adds +1
-		return content.endsWith("\n") ? newlines : newlines + 1;
-	} catch {
-		return 0;
-	}
+	const content = readLinkFree(file);
+	if (!content) return 0;
+	const matches = content.match(/\n/g);
+	const newlines = matches ? matches.length : 0;
+	// If the last character is \n, line count = \n count
+	// Otherwise the last line adds +1
+	return content.endsWith("\n") ? newlines : newlines + 1;
 }
 
 /**
  * Truncate a log file to the last N lines. Atomic: write to a tmp file, then rename.
- * No partial write during a crash (finding #4).
+ * No partial write during a crash (finding #4). A log that is a link, or that
+ * sits behind one, is neither read nor replaced.
  */
 export function truncateLog(file, maxLines, keepLines) {
-	if (!existsSync(file)) return false;
+	const content = readLinkFree(file);
+	if (content === null) return false;
+	const lines = content.split("\n");
+	if (lines.length <= maxLines) return false;
+	const kept = lines.slice(-keepLines).join("\n");
+	// A name nobody can have prepared, created exclusively: an entry already
+	// there (a link included) is never written through.
+	const tmp = `${file}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
 	try {
-		const content = readFileSync(file, "utf-8");
-		const lines = content.split("\n");
-		if (lines.length <= maxLines) return false;
-		const kept = lines.slice(-keepLines).join("\n");
-		const tmp = `${file}.tmp.${process.pid}`;
-		writeFileSync(tmp, kept, "utf-8");
+		writeFileSync(tmp, kept, { encoding: "utf-8", flag: "wx" });
+	} catch {
+		return false;
+	}
+	try {
+		// rename() would swap out a link put at `file` since it was read.
+		if (!lstatSync(file).isFile()) throw new Error("not a regular file");
 		renameSync(tmp, file);
 		return true;
 	} catch {
+		try {
+			unlinkSync(tmp);
+		} catch {
+			/* no-op */
+		}
 		return false;
 	}
 }
@@ -387,10 +1957,14 @@ export function commandAvailable(cmd) {
 
 /**
  * XDG_CONFIG_HOME-aware config directory. The standard path on Linux/Mac/
- * Windows (finding #10). Falls back to homedir/.config when the env is unset.
+ * Windows (finding #10). Falls back to homedir/.config when the env is unset
+ * or not an absolute path: the XDG specification calls a relative value
+ * invalid and says to ignore it, and resolved against the working directory
+ * it would put the config inside whatever project the hook runs in.
  */
 export function configDir(app) {
-	const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+	const xdg = process.env.XDG_CONFIG_HOME;
+	const base = xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".config");
 	return join(base, app);
 }
 
@@ -404,13 +1978,13 @@ export function configDir(app) {
 // else, that is code execution at session start, before the user has decided
 // to run anything from it.
 //
-// So the audit runs in an empty temp directory that holds only the lockfile
+// So the audit runs in an empty directory of its own that holds only the lockfile
 // and manifests reduced to their dependency fields. No project configuration
 // is forwarded: one .npmrc line is enough to load a script (a bare carriage
 // return hides `pnpmfile=` behind any allowed key) or to choose the host that
 // receives the request together with the credentials sent along. The project's
-// .npmrc and .yarnrc are read for one purpose only, to decide whether the
-// audit may run at all.
+// .npmrc, .yarnrc and pnpm-workspace.yaml are read for one purpose only, to
+// decide whether the audit may run at all.
 
 const AUDIT_LOCKFILES = {
 	npm: "package-lock.json",
@@ -432,6 +2006,8 @@ const AUDIT_VISIT_BUDGET = 20_000;
 const AUDIT_MAX_LOCK_BYTES = 64 * 1024 * 1024;
 const AUDIT_MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 const AUDIT_MAX_RC_BYTES = 64 * 1024;
+const AUDIT_DIR_PREFIX = "badi-audit-";
+const AUDIT_STALE_MS = 3600 * 1000;
 // Both serve the public registry's data. A project that names one of them
 // asks for nothing the isolated run does not do anyway.
 const AUDIT_PUBLIC_REGISTRIES = new Set([
@@ -553,7 +2129,11 @@ function unquote(value) {
 // this check and a registry setting to the tool.
 const RC_LINE_BREAK = /[\r\n]+/;
 
-/** Every value a project .npmrc gives the default registry (ini `registry=`). */
+/**
+ * Every value a project .npmrc gives the default registry (ini `registry=`).
+ * A key with an environment reference counts as one: what it names is only
+ * known once the tool has expanded it.
+ */
 function npmrcRegistries(text) {
 	const values = [];
 	for (const raw of text.split(RC_LINE_BREAK)) {
@@ -562,8 +2142,9 @@ function npmrcRegistries(text) {
 		const eq = line.indexOf("=");
 		const key = unquote(eq === -1 ? line : line.slice(0, eq));
 		// `registry[]=` is the ini spelling of a list under the same key.
-		if (key !== "registry" && key !== "registry[]") continue;
-		values.push(eq === -1 ? "" : unquote(line.slice(eq + 1)));
+		const named = key === "registry" || key === "registry[]";
+		if (!named && !key.includes("${")) continue;
+		values.push(named && eq !== -1 ? unquote(line.slice(eq + 1)) : "");
 	}
 	return values;
 }
@@ -587,6 +2168,36 @@ function yarnrcRegistries(text) {
 }
 
 /**
+ * True when a pnpm-workspace.yaml sets a registry at its top level (pnpm 10
+ * reads `registries: default:` from there). A line scan, not a YAML parser: a
+ * top level written in a form it cannot read counts as setting one.
+ */
+function pnpmWorkspaceSetsRegistry(text) {
+	let top = -1;
+	for (const raw of text.replace(/^\uFEFF/, "").split(RC_LINE_BREAK)) {
+		const line = raw.trim().replace(/^---(?:\s+|$)/, "");
+		if (!line || line[0] === "#" || line[0] === "%") continue;
+		const indent = raw.search(/\S/);
+		if (top === -1) top = indent;
+		if (indent > top) continue;
+		// An anchor or a tag can stand in front of a key.
+		const key = line.replace(/^(?:[&!]\S*\s+)+/, "");
+		if (/^(["']?)registr(?:y|ies)\1\s*(?::|$)/.test(key)) return true;
+		// Flow mapping, explicit key, merge key, escapes in a quoted key.
+		if (/^(?:\{|\?|<<|"[^"]*\\)/.test(key)) return true;
+	}
+	return false;
+}
+
+/** The host of a registry setting for a log line; the project wrote it. */
+function describeRegistry(host) {
+	if (!host) return "a value that is not a plain URL";
+	return /^[a-z0-9.-]+$/.test(host)
+		? `"${host.slice(0, 80)}"`
+		: "a host that is not a plain name";
+}
+
+/**
  * Why the project's registry setting rules the audit out, or "".
  *
  * The isolated run forwards no project configuration, so its request goes to
@@ -598,12 +2209,17 @@ function yarnrcRegistries(text) {
  * are simply left behind.
  */
 function projectRegistryReason(root, manager) {
+	const because = (what) =>
+		`the project ${what}, and project ` +
+		"registry settings are not forwarded to the isolated audit; " +
+		`run \`${manager} audit\` in the project yourself if you trust its configuration`;
+	const read = (name) =>
+		readRegularFile(join(root, name), AUDIT_MAX_RC_BYTES)?.toString("utf-8") ??
+		"";
 	const sources = [[".npmrc", npmrcRegistries]];
 	if (manager === "yarn") sources.push([".yarnrc", yarnrcRegistries]);
 	for (const [name, parse] of sources) {
-		const data = readRegularFile(join(root, name), AUDIT_MAX_RC_BYTES);
-		if (!data) continue;
-		for (const value of parse(data.toString("utf-8"))) {
+		for (const value of parse(read(name))) {
 			let host = "";
 			try {
 				host = new URL(value).hostname.toLowerCase();
@@ -611,15 +2227,18 @@ function projectRegistryReason(root, manager) {
 				/* not a URL: reported below without echoing it */
 			}
 			if (AUDIT_PUBLIC_REGISTRIES.has(host)) continue;
-			const where = host
-				? `"${cleanAuditText(host, 80)}"`
-				: "a value that is not a plain URL";
-			return (
-				`the project ${name} sets the default registry to ${where}, and project ` +
-				"registry settings are not forwarded to the isolated audit; " +
-				`run \`${manager} audit\` in the project yourself if you trust its configuration`
+			return because(
+				`${name} sets the default registry to ${describeRegistry(host)}`,
 			);
 		}
+	}
+	if (
+		manager === "pnpm" &&
+		pnpmWorkspaceSetsRegistry(read("pnpm-workspace.yaml"))
+	) {
+		return because(
+			"pnpm-workspace.yaml has registry settings, which can change the default registry",
+		);
 	}
 	return "";
 }
@@ -635,48 +2254,141 @@ function isYarnV1Lock(text) {
 	return false;
 }
 
-/**
- * The patterns yarn.lock pins ("name@spec"): unindented lines ending in ":",
- * comma-separated, each optionally quoted.
- */
-function yarnLockKeys(text) {
-	const keys = new Set();
-	for (const raw of text.split(/\r?\n/)) {
-		if (!raw || raw[0] === " " || raw[0] === "\t" || raw[0] === "#") continue;
-		const line = raw.trimEnd();
-		if (!line.endsWith(":")) continue;
-		let current = "";
-		let quoted = false;
-		const push = () => {
-			const key = current.trim();
-			if (key) keys.add(key);
-			current = "";
-		};
-		for (let i = 0; i < line.length - 1; i++) {
-			const ch = line[i];
-			if (ch === '"') quoted = !quoted;
-			else if (ch === "\\" && quoted && i + 2 < line.length)
-				current += line[++i];
-			else if (ch === "," && !quoted) push();
-			else current += ch;
-		}
-		push();
-	}
-	return keys;
-}
-
 /** A version, range or tag: nothing that names a host, a repository or a path. */
 function isRegistrySpec(spec) {
 	return !/[:/\\]/.test(spec);
 }
 
+/** A version semver accepts as it stands, so that `version` satisfies itself. */
+function isPlainVersion(version) {
+	const id = "(?:0|[1-9]\\d{0,8}|\\d*[A-Za-z-][\\dA-Za-z-]*)";
+	const number = "(?:0|[1-9]\\d{0,8})";
+	return (
+		typeof version === "string" &&
+		version.length <= 100 &&
+		new RegExp(
+			`^${number}\\.${number}\\.${number}(?:-${id}(?:\\.${id})*)?$`,
+		).test(version)
+	);
+}
+
 /**
- * A spec yarn classic reads from the local disk (`file:`, `link:`, a relative
- * or absolute path). Unlike a registry, tarball or git spec, a lockfile entry
- * does not stop yarn from opening the path again on every run.
+ * A yarn pattern ("name@spec") that only a registry can answer. `npm:` is the
+ * one prefix allowed: an alias, `npm:name@range`.
  */
-function isLocalPathSpec(spec) {
-	return /^(?:file:|link:|\.{1,2}[\\/]|[\\/]|[A-Za-z]:[\\/])/.test(spec);
+function isRegistryPattern(pattern) {
+	const at = pattern.indexOf("@", 1);
+	const name = at === -1 ? pattern : pattern.slice(0, at);
+	const spec = at === -1 ? "" : pattern.slice(at + 1);
+	return (
+		/^(?:@[^@:/\\]+\/)?[^@:/\\]+$/.test(name) &&
+		(isRegistrySpec(spec) ||
+			/^npm:(?:@[^@:/\\]+\/)?[^@:/\\]+(?:@[^:/\\]*)?$/.test(spec))
+	);
+}
+
+// A string as yarn writes it: bare only when it starts with a letter and holds
+// nothing yarn quotes, else in quotes. yarn never needs a backslash for what a
+// registry entry holds, and its parser has rules of its own for them.
+const YARN_STRING = /"([^"\\]*)"|((?!true|false)[A-Za-z][^\s:,"\\[\]]*)/y;
+
+/** The string at `at` as { text, end }, or null. */
+function yarnString(line, at) {
+	YARN_STRING.lastIndex = at;
+	const m = YARN_STRING.exec(line);
+	return m && { text: m[1] ?? m[2], end: YARN_STRING.lastIndex };
+}
+
+/** The keys of an unindented line (`a@1, "b@>= 2":`), or null. */
+function yarnKeyLine(line) {
+	const keys = [];
+	for (let at = 0; ; ) {
+		const key = yarnString(line, at);
+		if (!key?.text) return null;
+		keys.push(key.text);
+		if (line.slice(key.end) === ":") return keys;
+		if (!line.startsWith(", ", key.end)) return null;
+		at = key.end + 2;
+	}
+}
+
+/**
+ * The keys of a yarn v1 lockfile as { keys }, or { reason } when yarn could
+ * not resolve everything from the file alone.
+ *
+ * yarn classic looks up whatever the lockfile does not answer: at the
+ * registry, or at the host or path a spec names. So the file has to be closed:
+ * every entry has a "resolved" line, every dependency of an entry is a key,
+ * and nothing in it names a host or a path. And it has to be read the way yarn
+ * reads it, or a key seen here is not a key there: only the form yarn itself
+ * writes is accepted (a blank line inside an entry, for one, makes yarn's
+ * parser drop the rest of the file).
+ */
+function readYarnLock(text) {
+	const keys = new Set();
+	const wanted = new Map(); // dependency pattern -> first line that asks for it
+	const at = (n, what) => ({ reason: `yarn.lock line ${n} ${what}` });
+	const unreadable = (n) => at(n, "is not in the form yarn writes");
+	const foreign = (n) =>
+		at(n, "names a host or a path, which yarn could open during the audit");
+	let entry = 0; // line of the entry being read, 0 outside one
+	let resolved = false;
+	let block = ""; // the nested map being read
+	// One more, empty line closes the last entry.
+	const lines = [...text.replace(/^\uFEFF/, "").split(/\r?\n/), ""];
+	for (const [i, line] of lines.entries()) {
+		const n = i + 1;
+		const outside = line === "" || line[0] === "#";
+		if (!outside && /\p{Cc}/u.test(line)) return unreadable(n);
+		const indent = outside ? 0 : line.search(/[^ ]/);
+		if (indent === 0) {
+			if (entry && !resolved) return at(entry, 'has no "resolved" line');
+			entry = 0;
+			block = "";
+			if (outside) continue;
+			const names = yarnKeyLine(line);
+			if (!names) return unreadable(n);
+			if (!names.every(isRegistryPattern)) return foreign(n);
+			for (const name of names) keys.add(name);
+			entry = n;
+			resolved = false;
+			continue;
+		}
+		if (!entry || (indent !== 2 && !(indent === 4 && block))) {
+			return unreadable(n);
+		}
+		const name = yarnString(line, indent);
+		if (!name?.text) return unreadable(n);
+		const rest = line.slice(name.end);
+		if (indent === 2 && rest === ":") {
+			block = name.text;
+			continue;
+		}
+		const value = yarnString(line, name.end + 1);
+		// `permissions` holds bare booleans.
+		const whole = value?.end === line.length || /^ (?:true|false)$/.test(rest);
+		if (rest[0] !== " " || !whole) return unreadable(n);
+		if (indent === 2) {
+			block = "";
+			if (isYarnDepBlock(name.text)) return unreadable(n);
+			if (name.text === "resolved") resolved = Boolean(value?.text);
+		} else if (isYarnDepBlock(block)) {
+			if (!value) return unreadable(n);
+			const pattern = `${name.text}@${value.text}`;
+			if (!isRegistryPattern(pattern)) return foreign(n);
+			if (!wanted.has(pattern)) wanted.set(pattern, n);
+		}
+	}
+	for (const [pattern, n] of wanted) {
+		if (!keys.has(pattern)) {
+			return at(n, "asks for a dependency the file has no entry for");
+		}
+	}
+	return { keys };
+}
+
+function isYarnDepBlock(name) {
+	return name === "dependencies" || name === "optionalDependencies";
 }
 
 /**
@@ -784,9 +2496,16 @@ function childDirs(dir) {
  * The work is bounded whatever the patterns say: one visit budget for all of
  * them, and each (directory, rest of pattern) pair is expanded once, so a
  * pattern that repeats `**` costs the size of the tree, not a power of it.
+ * A directory is listed once, however many patterns and positions reach it.
+ * `list` is there for the tests to count that.
  */
-function expandWorkspaceDirs(root, patterns) {
+export function expandWorkspaceDirs(root, patterns, list = childDirs) {
 	const found = new Set();
+	const listed = new Map();
+	const children = (dir) => {
+		if (!listed.has(dir)) listed.set(dir, list(dir));
+		return listed.get(dir);
+	};
 	let budget = AUDIT_VISIT_BUDGET;
 	let limited = false;
 	for (const segs of patterns) {
@@ -810,9 +2529,9 @@ function expandWorkspaceDirs(root, patterns) {
 				visit(join(abs, name), rel ? `${rel}/${name}` : name, next, depth + 1);
 			if (seg === "**") {
 				visit(abs, rel, at + 1, depth);
-				for (const name of childDirs(abs)) step(name, at);
+				for (const name of children(abs)) step(name, at);
 			} else if (seg.includes("*")) {
-				for (const name of childDirs(abs)) {
+				for (const name of children(abs)) {
 					if (matchStar(seg, name)) step(name, at + 1);
 				}
 			} else if (isRealDir(join(abs, seg))) {
@@ -837,10 +2556,10 @@ function readManifest(file) {
 }
 
 /**
- * A manifest cut down to identity and dependency maps. `keep(name, spec)`
- * decides each entry; `dropped` counts the ones it turned away.
+ * A manifest cut down to identity and dependency maps. `pick(name, spec)`
+ * gives the spec to write, or null; `dropped` counts the ones it turned away.
  */
-function reduceManifest(pkg, name, fields, keep) {
+function reduceManifest(pkg, name, fields, pick) {
 	const reduced = {
 		name,
 		version:
@@ -853,8 +2572,9 @@ function reduceManifest(pkg, name, fields, keep) {
 		if (!map) continue;
 		const kept = {};
 		for (const [dep, spec] of Object.entries(map)) {
-			if (keep(dep, spec)) kept[dep] = spec;
-			else dropped++;
+			const picked = pick(dep, spec);
+			if (picked === null) dropped++;
+			else kept[dep] = picked;
 		}
 		if (Object.keys(kept).length) reduced[field] = kept;
 	}
@@ -931,6 +2651,60 @@ function removeLiveAuditDirs() {
 	for (const dir of [...liveAuditDirs]) removeAuditDir(dir);
 }
 
+/**
+ * <config>/badi/audit-tmp, or null when it is not a real directory of the
+ * user's that nobody else can write to. Package managers look at the parents
+ * of their working directory, and in a shared temp directory those can hold
+ * files from other accounts.
+ */
+function auditParentDir({ create = false } = {}) {
+	try {
+		const parent = join(configDir("badi"), "audit-tmp");
+		if (create) mkdirSync(parent, { recursive: true, mode: 0o700 });
+		const st = lstatSync(parent);
+		if (!st.isDirectory()) return null;
+		// Windows has neither owner ids nor these mode bits.
+		const uid = process.getuid?.();
+		if (uid !== undefined && (st.uid !== uid || st.mode & 0o022)) return null;
+		return parent;
+	} catch {
+		return null;
+	}
+}
+
+function makeAuditDir() {
+	const parent = auditParentDir({ create: true });
+	if (parent) {
+		try {
+			return mkdtempSync(join(parent, AUDIT_DIR_PREFIX));
+		} catch {
+			/* read-only, for one: use the temp directory */
+		}
+	}
+	return mkdtempSync(join(tmpdir(), AUDIT_DIR_PREFIX));
+}
+
+/**
+ * Remove what earlier runs left behind (a kill, a power cut). An hour is far
+ * beyond any audit's timeout, so a directory still in use is never old enough.
+ */
+function removeStaleAuditDirs() {
+	const parent = auditParentDir();
+	if (!parent) return;
+	try {
+		for (const name of readdirSync(parent)) {
+			if (!name.startsWith(AUDIT_DIR_PREFIX)) continue;
+			const st = lstatOrNull(join(parent, name));
+			if (!st?.isDirectory() || Date.now() - st.mtimeMs <= AUDIT_STALE_MS) {
+				continue;
+			}
+			removeAuditDir(join(parent, name));
+		}
+	} catch {
+		/* housekeeping only: the audit does not depend on it */
+	}
+}
+
 function auditNotReady(status, reason) {
 	return { status, reason, dir: null, partial: false };
 }
@@ -966,7 +2740,14 @@ export function prepareAuditDir(root, manager) {
 					"run `yarn npm audit` in the project yourself",
 			);
 		}
-		lockKeys = yarnLockKeys(text);
+		const read = readYarnLock(text);
+		if (read.reason) {
+			return auditNotReady(
+				"skipped",
+				`${read.reason}, and yarn is only started when yarn.lock answers everything by itself`,
+			);
+		}
+		lockKeys = read.keys;
 	}
 
 	const registryReason = projectRegistryReason(root, manager);
@@ -987,34 +2768,35 @@ export function prepareAuditDir(root, manager) {
 		: { children: [], limited: false };
 
 	// yarn classic resolves from the lockfile only when every pattern in the
-	// manifests is one of its keys. Anything else is resolved live: registry
-	// lookups, tarball URLs, `git ls-remote` against a host the project names.
-	// A local path is read from disk even when it is a key, and it can point
-	// anywhere on the machine, so it never stays. A sibling workspace is the
-	// one legitimate unpinned entry (yarn links it locally), and dropping it
-	// would change the counts, so it stays when its spec cannot name a host.
+	// manifests is one of its keys (readYarnLock made sure those are safe).
+	// Anything else is resolved live: registry lookups, tarball URLs, paths,
+	// `git ls-remote` against a host the project names. A sibling workspace is
+	// the one legitimate unpinned entry (yarn links it locally), and dropping
+	// it would change the counts. yarn asks the registry when the sibling's
+	// version is outside the range, so the exact version is written instead.
 	// yarn never installs peer dependencies.
-	const siblings = new Set(children.map((child) => child.name));
+	const siblings = new Map(
+		children.map((child) => [child.name, child.pkg.version]),
+	);
 	const forYarn = manager === "yarn";
 	const fields = forYarn
 		? AUDIT_DEP_FIELDS.filter((field) => field !== "peerDependencies")
 		: AUDIT_DEP_FIELDS;
-	const keep = forYarn
-		? (dep, spec) =>
-				!isLocalPathSpec(spec) &&
-				(lockKeys.has(`${dep}@${spec}`) ||
-					(siblings.has(dep) && isRegistrySpec(spec)))
-		: () => true;
+	const pick = (dep, spec) => {
+		if (!forYarn || lockKeys.has(`${dep}@${spec}`)) return spec;
+		const version = siblings.get(dep);
+		return isRegistrySpec(spec) && isPlainVersion(version) ? version : null;
+	};
 
 	const rootName =
 		typeof rootPkg?.name === "string" && rootPkg.name
 			? rootPkg.name
 			: "audit-target";
-	const main = reduceManifest(rootPkg ?? {}, rootName, fields, keep);
+	const main = reduceManifest(rootPkg ?? {}, rootName, fields, pick);
 	let dropped = main.dropped;
 	const files = [];
 	for (const child of children) {
-		const part = reduceManifest(child.pkg, child.name, fields, keep);
+		const part = reduceManifest(child.pkg, child.name, fields, pick);
 		dropped += part.dropped;
 		files.push([child.rel, part.reduced]);
 	}
@@ -1027,7 +2809,10 @@ export function prepareAuditDir(root, manager) {
 		for (const [key, value] of Object.entries(
 			stringMap(rootPkg.resolutions) ?? {},
 		)) {
-			if (isRegistrySpec(value)) kept[key] = value;
+			// `a/**/b` replaces the spec of `b`, so `b@<value>` is what yarn asks
+			// for. One that is not a key would be looked up live.
+			const name = key.match(/(?:@[^/]+\/)?[^/]+/g)?.pop();
+			if (lockKeys.has(`${name}@${value}`)) kept[key] = value;
 			else droppedResolutions++;
 		}
 		if (Object.keys(kept).length) main.reduced.resolutions = kept;
@@ -1043,14 +2828,14 @@ export function prepareAuditDir(root, manager) {
 	}
 	if (droppedResolutions) {
 		notes.push(
-			`${droppedResolutions} resolution${droppedResolutions === 1 ? "" : "s"} that name a URL or path`,
+			`${droppedResolutions} resolution${droppedResolutions === 1 ? "" : "s"} yarn.lock has no entry for`,
 		);
 	}
 	if (forYarn && limited) notes.push("some workspace packages");
 
 	let dir = null;
 	try {
-		dir = mkdtempSync(join(tmpdir(), "badi-audit-"));
+		dir = makeAuditDir();
 		liveAuditDirs.add(dir);
 		if (!auditExitCleanupInstalled) {
 			auditExitCleanupInstalled = true;
@@ -1064,8 +2849,7 @@ export function prepareAuditDir(root, manager) {
 		);
 		if (manager === "pnpm") {
 			// Makes this directory the workspace root. Without it pnpm searches
-			// the parents, and the parent is a temp directory other accounts may
-			// be able to write a pnpm-workspace.yaml and a pnpmfile into.
+			// the parents for a pnpm-workspace.yaml and a pnpmfile.
 			writeFileSync(join(dir, "pnpm-workspace.yaml"), "packages: []\n");
 		}
 		for (const [rel, reduced] of files) {
@@ -1174,6 +2958,18 @@ function auditEnv(manager) {
 	return env;
 }
 
+/**
+ * The global npmrc npm uses on this machine. npm derives its place from the
+ * prefix, so with --prefix alone it would miss the file, and with it the
+ * registry or proxy an administrator set there: the package names would go to
+ * the public registry instead.
+ */
+function npmGlobalConfig(run) {
+	const path = run("config get globalconfig --no-workspaces --no-json").trim();
+	if (!isAbsolute(path)) throw new Error("npm gave no global config path");
+	return path;
+}
+
 function auditResult(status, reason, counts = null, partial = false) {
 	return {
 		status,
@@ -1198,6 +2994,7 @@ function auditResult(status, reason, counts = null, partial = false) {
  * still on stdout, so it is read from the thrown error as well.
  */
 export function runIsolatedAudit(root, manager, timeoutMs = 25_000) {
+	removeStaleAuditDirs();
 	const prep = prepareAuditDir(root, manager);
 	if (prep.status !== "ready") return auditResult(prep.status, prep.reason);
 	if (!commandAvailable(manager)) {
@@ -1207,26 +3004,39 @@ export function runIsolatedAudit(root, manager, timeoutMs = 25_000) {
 	// A signal handler cannot run while execSync blocks. Registering one still
 	// matters: it replaces the default action (die at once, directory left
 	// behind) so the `finally` below gets to run once the tool has returned.
-	const onSignal = (signal) => {
+	const onSignal = (_signal, number) => {
 		removeLiveAuditDirs();
-		process.exit(signal === "SIGINT" ? 130 : 143);
+		process.exit(128 + number);
 	};
-	process.on("SIGTERM", onSignal);
-	process.on("SIGINT", onSignal);
-	let stdout = "";
-	let stderr = "";
-	let failure = "";
-	try {
-		stdout = execSync(`${manager} audit --json`, {
+	const signals = ["SIGTERM", "SIGINT", "SIGHUP"];
+	for (const signal of signals) process.on(signal, onSignal);
+	const deadline = Date.now() + timeoutMs;
+	const env = auditEnv(manager);
+	const run = (args) =>
+		execSync(`${manager} ${args}`, {
 			cwd: prep.dir,
 			encoding: "utf-8",
 			stdio: ["ignore", "pipe", "pipe"],
-			timeout: timeoutMs,
+			timeout: Math.max(1, deadline - Date.now()),
 			maxBuffer: 64 * 1024 * 1024,
-			env: auditEnv(manager),
+			env,
 		});
+	let args = "audit --json";
+	let stdout = "";
+	let stderr = "";
+	let failure = "";
+	let auditing = false;
+	try {
+		if (manager === "npm") {
+			env.npm_config_globalconfig = npmGlobalConfig(run);
+			// The working directory is the project: npm is not to look for one
+			// among its parents.
+			args += " --prefix .";
+		}
+		auditing = true;
+		stdout = run(args);
 	} catch (e) {
-		stdout = typeof e?.stdout === "string" ? e.stdout : "";
+		stdout = auditing && typeof e?.stdout === "string" ? e.stdout : "";
 		stderr = typeof e?.stderr === "string" ? e.stderr : "";
 		if (e?.code === "ETIMEDOUT") {
 			failure = `${manager} audit timed out after ${Math.round(timeoutMs / 1000)} s`;
@@ -1234,11 +3044,12 @@ export function runIsolatedAudit(root, manager, timeoutMs = 25_000) {
 			failure = `${manager} audit printed more than 64 MiB`;
 		} else if (e?.signal) {
 			failure = `${manager} audit was interrupted (${e.signal})`;
+		} else if (!auditing) {
+			failure = "npm did not say where its global configuration is";
 		}
 	} finally {
 		removeAuditDir(prep.dir);
-		process.off("SIGTERM", onSignal);
-		process.off("SIGINT", onSignal);
+		for (const signal of signals) process.off(signal, onSignal);
 	}
 	const counts = parseAuditCounts(manager, stdout);
 	if (!counts) {

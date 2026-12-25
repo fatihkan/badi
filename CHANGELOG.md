@@ -6,6 +6,16 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
 
 ## [Unreleased]
 
+**After upgrading, do this once in every existing project:**
+
+1. Run `badi update`. The hook-side fixes below only reach a project that way,
+   and `badi doctor` fails until it is done.
+2. Run `badi plan approve <slug>` again for every plan that should stay
+   approved. Approvals made by an earlier version read as pending.
+3. Run `badi agent install <name>` again for every installed watcher. Until
+   then its scheduled runs are not pinned (`badi agent list` marks them). A
+   watcher with a shell check needs `--yes` when there is no terminal.
+
 ### Security
 
 - **Watcher reports are confined to `.claude/workspace/watcher-reports/`.**
@@ -23,6 +33,82 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   script or a coding agent registered an arbitrary command with the scheduler
   with no prompt and no flag. Without a TTY the command now exits 1 unless
   `--yes` is passed.
+- **The guard hooks refuse more spellings of the same dangerous commands.**
+  `guard-bash` and `branch-guard` matched regular expressions against the raw
+  command text, so another spelling got past them. Those rules are unchanged
+  and still run first, and what they refuse stays refused, also inside quotes,
+  comments and (in `guard-bash`) here-documents. A second stage now reads a
+  command that passed them the way a shell does (quotes, substitutions,
+  pipelines, prefixes such as `sudo` and `env`, variables set in the same
+  command, the working directory) and can only refuse more. **Behavior
+  change**, newly refused:
+  - recursive forced deletes in other spellings, whatever the target, also
+    inside the project (`rm -fr dist`, `rm -rfv node_modules`, `git rm -fr`
+    without `--cached`, `xargs rm -rf`), and `rm -r` without force of the root
+    or home directory, a directory that contains home, or everything in one of
+    them;
+  - a download that reaches a shell through `sudo`, `env`, a full path, a
+    process substitution, `bash -c "$(curl ...)"`, `eval`, `source`, or a
+    saved file piped to a shell;
+  - `curl` and `wget` options that send a `.env`, `.pem`, `.key` or `.secret`
+    file (`-d @file`, `-F name=@file`, `-T file`, `--post-file`), and more
+    spellings of piping such a file or a secret variable to `curl`, `wget` or
+    `nc`;
+  - `chmod -R 777` and `0777`, `git clean` with `-f` and `-d` in any form,
+    `git -C <dir> reset --hard`, `dd` with `of=/dev/...` first, `mkfs -t`,
+    quoted or relative redirects into `/etc`, `/usr` and `/opt`, `sudo` with
+    options before `rm`, `chmod` or `chown`, and `npx -y rimraf`;
+  - on `main`, `master` and `production`, a commit after a
+    `git checkout <file>`, which used to count as leaving the branch, and a
+    commit before a later `git merge`.
+
+  The hooks reduce accidents. They are not a security boundary: a script file,
+  an alias or another interpreter is not looked into.
+- **Pushes are also judged by where they go.** `branch-guard` looked only at the
+  branch that was checked out, so a forced push to `main` from a feature branch
+  passed it. That check stays, and every destination of a push is now evaluated
+  as well: forced pushes to, and deletions of, `main`, `master`, `production`
+  and `release/*` are refused from any branch (`--force-with-lease`, `-f`, a
+  leading `+`, `--delete`, `:branch`, `--mirror`), and so is a forced push to a
+  branch given only as a variable. **Behavior change:** pushing another branch
+  onto `main`, `master` or `production` is refused too, which includes a deploy
+  push such as `git push <remote> HEAD:main` from a feature branch; a plain
+  `git push origin main` still passes. `guard-bash` refuses a plain forced push
+  to any branch, now also written as `-f`, `--force` after the branch,
+  `+branch` or `--mirror`. As before, it also refuses `--force-with-lease` when
+  that option comes directly after `git push`.
+- **URL checks cover every private address, the DNS answer and redirects.** The
+  URL of an `http` watcher check comes from a file in the project. The check
+  before the request compared the host name with a short list, so other loopback
+  addresses, IPv6 forms, a name that resolves to a private address and a
+  redirect to one got through. Loopback, private, link-local, carrier-grade
+  NAT, multicast and reserved addresses are now refused in IPv4 and IPv6, also
+  when a host name resolves to one. At most five redirects are followed, each
+  target is checked the same way, and credentials are not sent on to another
+  origin. The same function serves `badi seo`, `badi aso` and
+  `badi mobile deeplink`. **Behavior change:** a public name that resolves to
+  an internal address on your network is refused. A name that changes its
+  answer between the check and the connection is not caught.
+- **`badi plugin remove` accepts only the name of a plugin.** The argument was
+  joined to the plugins directory unchecked and the result deleted recursively,
+  so a name with `..` deleted a directory elsewhere. `remove`, `show` and
+  `install` now refuse anything that is not one plain directory name. Removing a
+  plugin that is a symbolic link removes the link and leaves its target alone.
+  `install` names the directory after the last segment of the source, so a
+  source such as `../my-plugin` lands in `.claude/plugins/my-plugin`.
+- **The WordPress credentials file is private to the user.** `badi wp` set the
+  mode of `wp-sites.json` only when it created the file, so an existing one
+  could stay readable by other accounts. Every save now leaves it at 0600 in a
+  0700 directory, and a looser file is tightened when it is read, with one line
+  on stderr. `badi wp --help` says that the saved application passwords are
+  encoded, not encrypted.
+- **The container image runs as an unprivileged user.** The image ran the CLI
+  as root. It now runs as `node` (uid 1000), and the installed files belong to
+  root and are read-only for it. **Behavior change:** on Linux, a mounted
+  directory that belongs to another uid may not be writable; pass
+  `docker run --user`.
+- **The publishing workflow pins its action to a commit SHA.** `dist-publish.yml`
+  used `actions/checkout` by tag, and a tag can be moved.
 - **Hook logs and backups stay out of git.** `.claude/logs/` and
   `.claude/backups/` were not ignored in projects badi was installed into, so
   `git add -A` staged command logs and copies of edited files. Both directories
@@ -38,12 +124,163 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   in a checkout (`node bin/badi.js`, `npm link`, an image built from the repo)
   that directory also holds the checkout's own hook logs, backups, agent
   memory, workspace notes and `settings.local.json`. The copy is now filtered
-  through `package.json` `files`. npm installs were never affected. The Qwen
-  harness gets the same filter, and a new `.dockerignore` keeps that state out
-  of images built from the repo.
+  through `package.json` `files`, plus the two watcher templates that
+  `badi agent create --template` uses. npm installs were never affected. The
+  Qwen harness gets the same filter, and a new `.dockerignore` keeps that state
+  out of images built from the repo.
+- **Dependency audits run on an isolated copy, outside the project.** The
+  session-start hook and `badi security baseline` ran `npm|yarn|pnpm audit`
+  with the project as the working directory. A package manager executes files
+  it finds there: yarn classic runs the script named by `yarn-path` (`.yarnrc`)
+  or `yarnPath` (`.yarnrc.yml`), pnpm loads `.pnpmfile.cjs` (also when `.npmrc`
+  names one), and a manifest can pin another package-manager version to fetch
+  and run. In a repository that came from somewhere else that was code
+  execution at session start, before the user ran anything from it (reproduced
+  with yarn 1.22 and pnpm 9 and 10; not with npm). The audit now runs in an
+  empty private directory under badi's config directory (`audit-tmp`; leftovers
+  older than an hour are removed) that holds only the lockfile and manifests
+  reduced to name, version and dependency fields, workspace members included.
+  Nothing from the project's `.npmrc` or `.yarnrc` is forwarded, so a project
+  file can neither load code nor have `${VAR}` references expanded into a
+  request to a host it picked; the machine's own npm configuration still
+  applies. pnpm runs with pnpmfiles ignored. yarn is given only what its
+  `yarn.lock` pins, and a result that had to leave something out is marked
+  partial. Critical and high counts matched the in-place run in the npm, pnpm
+  and yarn classic projects compared. **Behavior change:** a project that
+  points the default registry at a host other than the public one (`.npmrc`, or
+  `.yarnrc` for yarn), or that has registry settings in `pnpm-workspace.yaml`
+  (pnpm), is not audited; the hook logs `not run: <reason>` and `baseline`
+  prints it, instead of sending that project's package names to a registry it
+  did not choose. A lockfile that is a symbolic link and a yarn lockfile that is
+  not in the v1 format are skipped the same way. So is a `yarn.lock` that yarn
+  could not resolve from the file alone: one with git, URL or `file:`
+  dependencies, an entry without a `resolved` line, or a dependency that has no
+  entry, which includes a monorepo where a registry package depends on a
+  workspace package.
+- **An audit that did not run is no longer reported as clean.** The result has
+  three states: ran, skipped, failed. Offline, a registry error, a missing
+  package manager or unreadable output used to be recorded as "0 critical,
+  0 high" and cached for 24 hours. A failed run is now logged with its reason
+  and retried after an hour, and only a run that produced a report counts for
+  the day. **Behavior change:** `badi security baseline` exits 1 when the audit
+  should have run and gave no report, and prints its green line only for a
+  complete report without critical or high findings; a partial one prints the
+  counts and the reason in yellow. A skipped audit leaves the exit code alone.
+  In `--json` an audit that did not run is
+  `{ check, ran: false, status, reason }`. `baseline` now picks the lockfile by
+  the same rule as the hook (npm, yarn, pnpm), so pnpm projects are audited too,
+  and a project with both `package-lock.json` and `yarn.lock` is audited with
+  npm instead of yarn.
+- **A repository cannot approve its own plan.** `inject-active-plan` put every
+  plan with a `.claude/plans/<slug>.approved` marker into the agent's context
+  as an approved plan, and the marker is a file a clone can bring along.
+  `badi plan approve` now records the approval in the user's config directory,
+  bound to the project directory and to the plan's content; the hook injects
+  only the bytes that match that record, and `badi plan status` / `list` report
+  a marker without it as pending and say why. `approve` prints the path, the
+  size and the start of the hash of what it approved and warns when the plan
+  holds control or invisible characters; `plan show` displays such characters
+  as escapes on a terminal, and `list` / `status` print a deny reason as one
+  short line treated the same way. `new`, `approve`, `deny` and `reset` refuse a
+  `.claude/plans` that leads outside the project, and never write through a
+  link at the name of a plan or marker. **Behavior change:** plans approved
+  before this version read as pending until approved again; approval is per
+  machine and per checkout; editing an approved plan withdraws it; `approve`
+  needs the plan to be a regular file; and a `.denied` marker outranks an
+  `.approved` one.
+- **Scheduler adapters validate their input.** `badi agent uninstall` and
+  `badi agent remove` turned the name from the command line into a file path
+  unchecked, so a name with `..` could unload and delete another LaunchAgent
+  plist or delete an arbitrary `.md` file; the cron line and the systemd unit
+  took the working directory raw. Every `agent` subcommand that takes a name
+  now checks it first, and the adapters check the name, the command, the
+  directories and the interval they are given. cron quotes every word that is
+  not plain and escapes `%`; systemd doubles `%` and `$` and quotes a bare `;`;
+  Task Scheduler quotes every word and rejects `"` and `%`. `agent install`
+  refuses a watcher file that is a symbolic link, or whose declared name differs
+  from its file name (the job would have run a different file than the one
+  reviewed). A git check refuses a `since:` reference that begins with `-`,
+  which git would have read as an option.
+- **Installed watchers are pinned.** The registered job re-read the watcher
+  file on every run, so a later pull or merge could add a shell command that
+  then ran on schedule with nobody asked. `agent install` now lists every
+  check (type and command, URL, path or scope) before it registers anything,
+  says when it replaces an earlier approval of different content, pins the
+  bytes it read in the user's config directory, and registers
+  `agent run <name> --scheduled`. A scheduled run reads the file once and runs
+  only bytes that match the pin. Anything else runs nothing and exits 2 until
+  the file is back to the pinned content or `agent install` is run again, and
+  `badi agent status` reports the watcher as not running whatever its report
+  file says. Manual runs are not checked against the pin. The pin covers the
+  watcher file, not the scripts its shell checks call. A relative `path` in a
+  file or log check must stay inside the project; use an absolute path to watch
+  a file elsewhere. **Behavior change:** watchers installed by an earlier
+  version keep running unpinned until `badi agent install <name>` is run again
+  (`badi agent list` flags them), and any edit to an installed watcher,
+  including `active: false`, stops its scheduled runs until then.
+- **Text from a watcher file cannot redraw the terminal.** `agent list`,
+  `agent install` and watcher errors print values from the file quoted, with
+  control and invisible characters escaped. **Behavior change:** after `cron:`,
+  `every` accepts only letters, digits, `*`, `/`, `,`, `-` and spaces. The form
+  with inner quotes, `every: cron:"*/5 * * * *"`, is rejected; write
+  `every: "cron:*/5 * * * *"`.
+- **Hooks do not change anything through symbolic links under `.claude/`.** Hook
+  logs, backups and marker files live in the project, and a project directory
+  can hold links. The session-start cleanup of old backups walked into a linked
+  directory and removed the oldest files it found there, outside the project;
+  log lines were appended to, and log trimming rewrote, whatever a linked log
+  path named. Hooks now create, write, trim and delete only regular files in
+  real directories under `.claude/`, and never descend into a link. The same
+  cleanup could also remove `.claude/backups/.gitignore` once there were more
+  than 50 backups, which left the backups un-ignored; it is kept now.
+  **Behavior change:** a project that links `.claude`, `.claude/logs` or
+  `.claude/backups` on purpose gets no logs or backups there any more.
+- **Path checks ask the operating system where a path leads.** Node's
+  `fs.realpathSync` collapses a `<link>/..` inside a link target without
+  following the link, so it can name a different file than the one the kernel
+  opens. Three checks relied on it: the watcher report directory, the plan
+  approval and the watcher pin could each be pointed at one file while another
+  was read or written. They now use the native resolver, derive their keys
+  from the project directory, and act on the bytes they verified instead of
+  reading the path a second time.
 - **Dependencies (lockfile only).** `npm audit fix`: production advisories
-  5 → 0 (`figlet`, `node-html-parser` and its selector stack). 11 remain, all
-  in dev-only tooling (docs site, markdown lint) with no compatible fix.
+  5 → 0 (`figlet`, `node-html-parser` and its selector stack). 11 remain (one
+  critical, in `vite`), all in dev-only tooling (docs site, markdown lint) that
+  is not part of the npm package; `npm audit fix` has no compatible fix for
+  them.
+
+### Changed
+
+- **`badi update` keeps the hook scripts current.** Safe mode used to skip
+  every file that already existed, so a project kept the hook scripts it was
+  installed with and a fix in the package never reached it. Hook scripts are
+  badi's code, and they are one unit (a hook beside an older `_util.mjs` fails
+  on a missing export), so `update` now replaces the shipped scripts under
+  `.claude/hooks/` that differ from the installed package or are missing, as a
+  set, with or without `--force`. The previous copies are saved to
+  `.claude/backups/hooks-before-update-<date>-<time>/` (the newest five are
+  kept, and the session-start cleanup leaves them alone), and `--dry-run` lists
+  what would change. Without `--force`, `settings.json`, hook files badi does
+  not ship and every other existing file are preserved as before. When a script
+  cannot be replaced, `update` stops there, lists what was and was not replaced,
+  and exits 1. It also exits 1, with no hook script replaced, when `.claude` or
+  `.claude/hooks` is a link that leaves the project. `badi doctor` has a new
+  check that fails when a shipped hook script differs from the installed
+  package. **Behavior change:** a local edit to a shipped hook script is
+  overwritten by `badi update` (to customise one, copy it under another name and
+  wire that name in `settings.json`), and `badi doctor` exits 1 in a project
+  whose hook scripts are older than the installed CLI's. **Existing projects get
+  the hook-side fixes of this release by running `badi update` once.**
+- **The hooks directory records which badi wrote it.** `badi init` and
+  `badi update` write the version to `.claude/hooks/.badi-hooks-version`. An
+  older CLI does not replace a newer set: `update` exits 1 and asks you to
+  upgrade badi or to pass `--force`, and `badi doctor` gives the same advice
+  about upgrading.
+- **Backup names follow the local clock.** `backup-before-write` named the day
+  directory after the UTC date and the file after the local time, so part of
+  every day was filed under the neighbouring date. A second backup of a file
+  within the same second now gets a numbered name instead of replacing the
+  first, and the seven-day cleanup removes only directories named after a day.
 
 ### Fixed
 
@@ -104,6 +341,46 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   `mobile`, watcher `http` checks and the registry calls of
   `security baseline` / `dev deps`. Rewritten from the call sites, with what
   each request sends and its opt-out; `SECURITY.md` corrected to match.
+- **The dependency-audit hook never reported a finding.** Audit tools exit
+  non-zero whenever they find a vulnerability; the hook treated that as a
+  failed run and recorded "0 critical, 0 high" every time. The report is now
+  read regardless of the exit code, so the session-start warning appears for
+  the first time. Its wording no longer suggests a package-manager command to
+  the agent. `BADI_NO_DEP_AUDIT=1` still turns the hook off.
+- **One audit cache for every project.** The hook kept a single cache entry
+  and a single one-hour message throttle, so the result of the last project
+  opened answered for all of them. Both are per project now.
+- **SessionStart hooks named the wrong event in their output.** The shared
+  helper always wrote `hookEventName: "UserPromptSubmit"`, also for
+  `dependency-audit` and `post-compact-resume`. They now name `SessionStart`.
+- **Workspace audits failed on common layouts.** A negated workspace pattern
+  or a member without a `name` made the audit fail, which then read as clean.
+  Negations are honoured, and nameless members are named after their directory
+  as npm does.
+- **Removing a cron-registered watcher also removed its namesakes.** The
+  crontab marker was matched as a substring, so removing `api` also removed
+  `api-staging`, and the line after a marker was removed whatever it was. The
+  marker is matched as a whole line, only badi's own job line goes with it,
+  and the cron job logs into badi's log directory instead of a fixed name in
+  `/tmp`.
+- **`badi plan list` failed on a stray file.** A file such as `README.md` in
+  `.claude/plans/` made the command throw. Names that are not plan slugs are
+  skipped and counted in one line.
+- **The test suite could reach the developer's own machine.** Watcher,
+  scheduler and hook tests ran with the real home directory and `PATH`, so a
+  test could read the real crontab, remove a real job named like a fixture, or
+  audit the repository against the live registry; the `badi wp` tests wrote to
+  the real sites file. They now run with their own home and config directory and
+  a restricted `PATH` (on Windows the hook tests keep the inherited `PATH`).
+- **A watcher alert could be missed after an edited report.** A report file
+  without a final newline took the next entry's heading into its last line, and
+  `badi agent status` did not see that entry. Entries now always start on their
+  own line.
+- **`session-reset` stopped when a name it needs was taken.** A file in place of
+  one of the directories it creates under `.claude/` ended the hook before its
+  cleanup. That one step is skipped now. A relative `XDG_CONFIG_HOME`, which
+  the XDG specification calls invalid, is ignored by the hooks and by plan
+  approvals instead of being resolved inside the project.
 
 ## [1.38.1] - 2026-08-08
 

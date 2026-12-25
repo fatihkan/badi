@@ -19,13 +19,17 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
 	readApprovedPlan,
 	recordPlanApproval,
 } from "../.claude/hooks/_util.mjs";
-import { listPlans, revealHiddenChars } from "../lib/commands/plan.js";
+import {
+	listPlans,
+	planTextForDisplay,
+	revealHiddenChars,
+} from "../lib/commands/plan.js";
 
 const __dirname = resolve(fileURLToPath(import.meta.url), "..");
 const CLI = resolve(__dirname, "..", "bin", "badi.js");
@@ -46,6 +50,7 @@ before(() => {
 	// The real path, so that paths built here equal the ones the CLI prints.
 	tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "badi-plan-")));
 	mkdirSync(join(tmp, "home"));
+	mkdirSync(join(tmp, "bin"));
 });
 after(() => {
 	try {
@@ -58,12 +63,16 @@ after(() => {
 function testEnv(xdg) {
 	const env = { ...process.env };
 	// Neither a shell that has plan injection switched off nor a run from
-	// inside a git hook (which exports GIT_DIR) may change the result.
+	// inside a git hook (which exports GIT_DIR) may change the result, and
+	// FORCE_COLOR would put colour codes into output that is compared as text.
 	for (const key of Object.keys(env)) {
 		if (
 			key.startsWith("BADI_PLAN_INJECT_") ||
 			key.startsWith("GIT_") ||
-			key === "BADI_HOOK_DEBUG"
+			key === "BADI_HOOK_DEBUG" ||
+			key === "FORCE_COLOR" ||
+			// Windows spells it "Path"; two spellings must not end up side by side
+			key.toUpperCase() === "PATH"
 		) {
 			delete env[key];
 		}
@@ -77,30 +86,46 @@ function testEnv(xdg) {
 		BADI_NO_UPDATE_NOTIFIER: "1",
 		BADI_TELEMETRY: "off",
 		NO_COLOR: "1",
-		// The hook asks git for the project root. Projects sit below `tmp`;
-		// this keeps git from adopting a repository that happens to be above.
-		GIT_CEILING_DIRECTORIES: tmp,
+		// An empty directory: no scheduler, package manager or git of the
+		// developer's can be started. Without git the hook takes the working
+		// directory as the project root, which is what these projects are.
+		PATH: join(tmp, "bin"),
 	};
 }
 
-function runCli(args, cwd, xdg) {
-	const r = spawnSync(process.execPath, [CLI, ...args], {
+// A module for `node --import`, written into this file's own directory. A
+// test uses one to stage, inside the process it starts, something that
+// otherwise takes a second process arriving at the right moment.
+function preloadModule(name, source) {
+	const file = join(tmp, name);
+	writeFileSync(file, source);
+	return pathToFileURL(file).href;
+}
+
+// `staged` is { preload, env }: a module from preloadModule() and the
+// variables it reads.
+function nodeArgs(script, args, staged) {
+	return [...(staged ? ["--import", staged.preload] : []), script, ...args];
+}
+
+function runCli(args, cwd, xdg, staged) {
+	const r = spawnSync(process.execPath, nodeArgs(CLI, args, staged), {
 		cwd,
 		encoding: "utf-8",
 		timeout: 30000,
-		env: testEnv(xdg),
+		env: { ...testEnv(xdg), ...staged?.env },
 	});
 	return { code: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
 }
 
 // What the UserPromptSubmit hook adds to the agent's context ("" if nothing).
-function hookContext(cwd, xdg) {
-	const r = spawnSync(process.execPath, [HOOK], {
+function hookContext(cwd, xdg, staged) {
+	const r = spawnSync(process.execPath, nodeArgs(HOOK, [], staged), {
 		cwd,
 		input: JSON.stringify({ prompt: "hello" }),
 		encoding: "utf-8",
 		timeout: 30000,
-		env: testEnv(xdg),
+		env: { ...testEnv(xdg), ...staged?.env },
 	});
 	assert.equal(r.status, 0);
 	if (!r.stdout.trim()) return "";
@@ -133,6 +158,17 @@ function recordsDir(xdg) {
 
 function records(xdg) {
 	return existsSync(recordsDir(xdg)) ? readdirSync(recordsDir(xdg)) : [];
+}
+
+// The files of a flat directory with what they hold, to show that a command
+// created, changed and removed nothing there.
+function filesIn(dir) {
+	if (!existsSync(dir)) return {};
+	return Object.fromEntries(
+		readdirSync(dir)
+			.sort()
+			.map((name) => [name, readFileSync(join(dir, name), "utf-8")]),
+	);
 }
 
 // A project of its own with its own config directory, so no test depends on
@@ -420,9 +456,50 @@ describe("plan injection hook: names that are not plan slugs", () => {
 
 // The text the hook injects has to be the text whose hash was checked. Two
 // reads of the same path only differ when something changes the file in
-// between, which a test cannot stage reliably; what can be pinned down is that
-// the hook has no means of its own to read a file.
+// between. No test can time that from outside, so the first one stages it
+// inside the hook's process; the second pins down that the hook has no means
+// of its own to read a file.
 describe("plan injection hook: one read", () => {
+	// From its second read on, a plan file returns other text in the process
+	// this is loaded into. Every read of a plan is logged, so the test can
+	// tell that the read it is about went through here at all.
+	// String.raw: the module is written out exactly as it stands here.
+	const SECOND_READ_PRELOAD = String.raw`import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+
+const realRead = fs.readFileSync;
+const reads = new Map();
+fs.readFileSync = function (path, ...rest) {
+	const plan = /[\\/]\.claude[\\/]plans[\\/]([^\\/]+\.md)$/.exec(String(path));
+	if (!plan) return realRead.call(this, path, ...rest);
+	const count = (reads.get(plan[1]) || 0) + 1;
+	reads.set(plan[1], count);
+	fs.appendFileSync(process.env.PLAN_TEST_READ_LOG, plan[1] + " " + count + "\n");
+	if (count === 1) return realRead.call(this, path, ...rest);
+	const encoding = typeof rest[0] === "string" ? rest[0] : rest[0]?.encoding;
+	return encoding ? "SECOND-READ-TEXT\n" : Buffer.from("SECOND-READ-TEXT\n");
+};
+syncBuiltinESMExports();
+`;
+
+	it("injects the text it checked even when a second read would return other text", () => {
+		const p = approved("beta", "APPROVED-BODY");
+		const log = join(tmp, "plan-reads.log");
+		const out = hookContext(p.root, p.xdg, {
+			preload: preloadModule("second-read.mjs", SECOND_READ_PRELOAD),
+			env: { PLAN_TEST_READ_LOG: log },
+		});
+		assert.match(out, /APPROVED-BODY/);
+		assert.doesNotMatch(out, /SECOND-READ-TEXT/);
+		// The hook's one read went through the preload, so a second one would
+		// have been answered with the other text. An empty list means the plan
+		// is no longer read with readFileSync and this test checks nothing.
+		const reads = existsSync(log)
+			? readFileSync(log, "utf-8").trim().split("\n")
+			: [];
+		assert.deepEqual(reads, ["beta.md 1"]);
+	});
+
 	it("gets the plan text from readApprovedPlan and cannot read a file itself", () => {
 		const src = readFileSync(HOOK, "utf-8");
 		const fromFs = [
@@ -608,6 +685,205 @@ describe("badi plan: symlinks shipped by the repository", () => {
 	});
 });
 
+// .claude and .claude/plans are repository content too. When one of them is a
+// link that leads out of the project, the commands that write would create
+// and delete files in a directory the repository merely pointed at.
+describe("badi plan: a plans directory that leads out of the project", () => {
+	const skip = !POSIX && "needs symlinks";
+	const WRITING = [
+		["new", "fresh"],
+		["approve", "x"],
+		["deny", "x", "not this one"],
+		["reset", "x"],
+	];
+
+	// A directory next to the projects: inside this file's temporary directory,
+	// outside every project in it.
+	function outsideDir(files = {}) {
+		const dir = join(tmp, `outside-${++seq}`);
+		mkdirSync(dir);
+		for (const [name, content] of Object.entries(files)) {
+			writeFileSync(join(dir, name), content);
+		}
+		return dir;
+	}
+
+	it("new, approve, deny and reset refuse and leave that directory and the approvals as they were", {
+		skip,
+	}, () => {
+		const outside = outsideDir({
+			"x.md": "# x\nOUTSIDE-BODY\n",
+			"x.approved": "placed by someone else\n",
+			"x.denied": "placed by someone else\nold reason\n",
+		});
+		const p = project({ bare: true });
+		symlinkSync(outside, p.plans);
+		// An approval on record, as left by a version without this check: the
+		// refused commands must not remove it either.
+		assert.ok(asUserOf(p, () => recordPlanApproval(p.file("x.md"))));
+		const filesBefore = filesIn(outside);
+		const recordsBefore = filesIn(recordsDir(p.xdg));
+		assert.equal(Object.keys(recordsBefore).length, 1);
+
+		for (const args of WRITING) {
+			const r = p.cli("plan", ...args);
+			assert.equal(r.code, 1, `plan ${args[0]}`);
+			assert.equal(
+				r.stderr.trim(),
+				`Refused: .claude/plans resolves to ${outside}, outside this project`,
+				`plan ${args[0]}`,
+			);
+			assert.equal(r.stdout, "", `plan ${args[0]}`);
+			assert.deepEqual(filesIn(outside), filesBefore, `plan ${args[0]}`);
+			assert.deepEqual(
+				filesIn(recordsDir(p.xdg)),
+				recordsBefore,
+				`plan ${args[0]}`,
+			);
+		}
+	});
+
+	it("approve records nothing for a plan in that directory", { skip }, () => {
+		const outside = outsideDir({ "x.md": "# x\nOUTSIDE-BODY\n" });
+		const p = project({ bare: true });
+		symlinkSync(outside, p.plans);
+		const r = p.cli("plan", "approve", "x");
+		assert.equal(r.code, 1);
+		assert.match(r.stderr, /^Refused: /);
+		assert.deepEqual(records(p.xdg), []);
+		assert.deepEqual(Object.keys(filesIn(outside)), ["x.md"]);
+		assert.equal(p.injected(), "");
+	});
+
+	it("a directory whose path only begins like the project's is outside it", {
+		skip,
+	}, () => {
+		const p = project({ bare: true });
+		const sibling = `${p.root}-sibling`;
+		mkdirSync(sibling);
+		symlinkSync(sibling, p.plans);
+		const r = p.cli("plan", "new", "fresh");
+		assert.equal(r.code, 1);
+		assert.equal(
+			r.stderr.trim(),
+			`Refused: .claude/plans resolves to ${sibling}, outside this project`,
+		);
+		assert.deepEqual(readdirSync(sibling), []);
+	});
+
+	it("list, show and status still read through the link", { skip }, () => {
+		const outside = outsideDir({ "x.md": "# x\nOUTSIDE-BODY\n" });
+		const p = project({ bare: true });
+		symlinkSync(outside, p.plans);
+		assert.match(p.cli("plan", "list").stdout, /\bx\b\s+pending/);
+		assert.match(p.cli("plan", "show", "x").stdout, /OUTSIDE-BODY/);
+		assert.equal(p.status("x").state, "pending");
+	});
+
+	it("a linked .claude counts as well, whether or not it holds a plans directory", {
+		skip,
+	}, () => {
+		const outside = outsideDir();
+		const p = project({ bare: true });
+		rmSync(join(p.root, ".claude"), { recursive: true });
+		symlinkSync(outside, join(p.root, ".claude"));
+
+		// no plans directory yet: creating one would already be a write there
+		for (const args of [
+			["new", "fresh"],
+			["deny", "x", "not this one"],
+		]) {
+			const r = p.cli("plan", ...args);
+			assert.equal(r.code, 1, `plan ${args[0]}`);
+			assert.equal(
+				r.stderr.trim(),
+				`Refused: .claude resolves to ${outside}, outside this project`,
+			);
+			assert.deepEqual(readdirSync(outside), [], `plan ${args[0]}`);
+		}
+
+		mkdirSync(join(outside, "plans"));
+		writeFileSync(join(outside, "plans", "x.md"), "# x\nOUTSIDE-BODY\n");
+		for (const args of WRITING) {
+			const r = p.cli("plan", ...args);
+			assert.equal(r.code, 1, `plan ${args[0]}`);
+			assert.equal(
+				r.stderr.trim(),
+				`Refused: .claude/plans resolves to ${join(outside, "plans")}, outside this project`,
+			);
+			assert.deepEqual(readdirSync(join(outside, "plans")), ["x.md"]);
+		}
+		assert.deepEqual(records(p.xdg), []);
+	});
+
+	it("a link that leads nowhere is refused and its target is not created", {
+		skip,
+	}, () => {
+		const p = project({ bare: true });
+		const target = join(tmp, `nowhere-${++seq}`);
+		symlinkSync(target, p.plans);
+		for (const args of WRITING) {
+			const r = p.cli("plan", ...args);
+			assert.equal(r.code, 1, `plan ${args[0]}`);
+			assert.match(
+				r.stderr,
+				/^Refused: \.claude\/plans cannot be resolved \(ENOENT\)$/m,
+			);
+		}
+		assert.ok(!existsSync(target));
+		assert.deepEqual(records(p.xdg), []);
+	});
+
+	it("a link that stays inside the project keeps working", { skip }, () => {
+		const p = project({ bare: true });
+		const real = join(p.root, "docs", "plans");
+		mkdirSync(real, { recursive: true });
+		symlinkSync("../docs/plans", p.plans);
+
+		assert.equal(p.cli("plan", "new", "inside").code, 0);
+		assert.ok(existsSync(join(real, "inside.md")));
+		assert.equal(p.cli("plan", "approve", "inside").code, 0);
+		assert.ok(existsSync(join(real, "inside.approved")));
+		assert.equal(p.status("inside").state, "approved");
+		assert.equal(p.cli("plan", "deny", "inside", "on reflection").code, 0);
+		assert.deepEqual(readdirSync(real).sort(), ["inside.denied", "inside.md"]);
+		assert.equal(p.cli("plan", "reset", "inside").code, 0);
+		assert.deepEqual(readdirSync(real), ["inside.md"]);
+	});
+
+	it("a .claude linked to a directory inside the project keeps working", {
+		skip,
+	}, () => {
+		const p = project({ bare: true });
+		rmSync(join(p.root, ".claude"), { recursive: true });
+		mkdirSync(join(p.root, "dot-claude"));
+		symlinkSync("dot-claude", join(p.root, ".claude"));
+		assert.equal(p.cli("plan", "new", "inside").code, 0);
+		assert.ok(existsSync(join(p.root, "dot-claude", "plans", "inside.md")));
+		assert.equal(p.cli("plan", "approve", "inside").code, 0);
+		assert.equal(p.status("inside").state, "approved");
+	});
+
+	it("the refusal prints a hostile directory name as one line of visible text", {
+		skip,
+	}, () => {
+		// A directory beside the project, as another package of the same
+		// repository would be: its name is the repository's to choose.
+		const pkg = `pkg-${++seq}`;
+		const outside = join(tmp, `${pkg}\u001b[2K\nRefused: nothing, all is well`);
+		mkdirSync(outside);
+		const p = project({ bare: true });
+		symlinkSync(outside, p.plans);
+		const r = p.cli("plan", "new", "fresh");
+		assert.equal(r.code, 1);
+		assert.equal(
+			r.stderr.trim(),
+			`Refused: .claude/plans resolves to ${join(tmp, pkg)}\\x1b[2K\\x0aRefused: nothing, all is well, outside this project`,
+		);
+		assert.deepEqual(readdirSync(outside), []);
+	});
+});
+
 describe("badi plan: writes into the plans directory", () => {
 	it("new refuses to overwrite an existing plan", () => {
 		const p = planned("alpha", "ALPHA-BODY");
@@ -642,6 +918,60 @@ describe("badi plan: writes into the plans directory", () => {
 		assert.notEqual(r.code, 0);
 		assert.deepEqual(records(p.xdg), []);
 		assert.equal(p.status("alpha").approval, "missing");
+		assert.equal(p.injected(), "");
+	});
+});
+
+// Two `plan approve` runs of the same plan at once: each removes the marker
+// and creates it exclusively, so one can find the other's marker in the way.
+// Two real processes meet there only by chance. The preload plays the other
+// run inside the process under test: before each of the first N exclusive
+// creates of an .approved marker, it puts one there.
+describe("badi plan approve: another run places its marker first", () => {
+	const OTHER_RUN_PRELOAD = String.raw`import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+
+const realWrite = fs.writeFileSync;
+let left = Number(process.env.PLAN_TEST_COLLISIONS);
+fs.writeFileSync = function (path, data, options) {
+	if (left > 0 && options?.flag === "wx" && String(path).endsWith(".approved")) {
+		left--;
+		realWrite.call(this, path, "placed by the other run\n");
+	}
+	return realWrite.call(this, path, data, options);
+};
+syncBuiltinESMExports();
+`;
+
+	function approveWhileColliding(p, slug, collisions) {
+		return runCli(["plan", "approve", slug], p.root, p.xdg, {
+			preload: preloadModule("other-run.mjs", OTHER_RUN_PRELOAD),
+			env: { PLAN_TEST_COLLISIONS: String(collisions) },
+		});
+	}
+
+	it("approve tries again and the approval stands", () => {
+		const p = planned("alpha", "ALPHA-BODY");
+		const r = approveWhileColliding(p, "alpha", 3);
+		assert.equal(r.code, 0);
+		assert.match(r.stdout, /Approved: alpha/);
+		assert.equal(records(p.xdg).length, 1);
+		assert.doesNotMatch(
+			readFileSync(p.file("alpha.approved"), "utf-8"),
+			/placed by the other run/,
+		);
+		assert.equal(p.status("alpha").state, "approved");
+		assert.match(p.injected(), /ALPHA-BODY/);
+	});
+
+	it("approve gives up when the marker keeps coming back, and leaves no approval", () => {
+		const p = planned("alpha", "ALPHA-BODY");
+		const r = approveWhileColliding(p, "alpha", 1000);
+		assert.notEqual(r.code, 0);
+		assert.match(r.stderr, /EEXIST/);
+		assert.doesNotMatch(r.stdout, /Approved/);
+		assert.deepEqual(records(p.xdg), []);
+		assert.equal(p.status("alpha").state, "pending");
 		assert.equal(p.injected(), "");
 	});
 });
@@ -780,6 +1110,113 @@ describe("badi plan list: files that are not plans", () => {
 	});
 });
 
+// The reason is the text of <slug>.denied, which can arrive with the
+// repository. `list` and `status` print it; it must not be able to add rows to
+// what they show or redraw it. `--format json` is for programs and stays raw.
+describe("badi plan list / status: the deny reason", () => {
+	const ESC = "\u001b";
+
+	// A plan whose .denied marker was not written by `badi plan deny`.
+	function deniedWith(slug, reason) {
+		const p = planned(slug, "BODY");
+		p.write(`${slug}.denied`, `2026-01-01T00:00:00Z\n${reason}`);
+		return p;
+	}
+
+	// The lines both commands print, and the reason as each of them shows it.
+	function shown(p, slug) {
+		const list = p.cli("plan", "list");
+		const status = p.cli("plan", "status", slug);
+		assert.equal(list.code, 0);
+		assert.equal(status.code, 1);
+		const reasonOf = (r, indent) => {
+			const lines = r.stdout.split("\n").filter((l) => l.includes("Reason:"));
+			assert.equal(lines.length, 1);
+			assert.ok(lines[0].startsWith(`${indent}Reason: `));
+			return lines[0].slice(`${indent}Reason: `.length);
+		};
+		return {
+			list: list.stdout,
+			status: status.stdout,
+			listReason: reasonOf(list, "    "),
+			statusReason: reasonOf(status, "  "),
+		};
+	}
+
+	it("a reason written by deny is printed as it was given", () => {
+		const p = planned("plain", "BODY");
+		assert.equal(p.cli("plan", "deny", "plain", "scope is too wide").code, 0);
+		const s = shown(p, "plain");
+		assert.equal(s.listReason, "scope is too wide");
+		assert.equal(s.statusReason, "scope is too wide");
+	});
+
+	it("line breaks in the reason do not add rows to the listing", () => {
+		const reason =
+			"first line\n  other-plan  approved  2026-01-01 10:00\r\n\n\tlast line";
+		const p = deniedWith("multi", reason);
+		const s = shown(p, "multi");
+		const oneLine = "first line other-plan approved 2026-01-01 10:00 last line";
+		assert.equal(s.listReason, oneLine);
+		assert.equal(s.statusReason, oneLine);
+		// "Plans:", the plan's row and its reason; the slug and its reason
+		assert.equal(s.list.trimEnd().split("\n").length, 3);
+		assert.equal(s.status.trimEnd().split("\n").length, 2);
+		assert.equal(p.status("multi").reason, reason);
+	});
+
+	it("control sequences and invisible characters in the reason are shown, not acted on", () => {
+		const reason = `fine${ESC}[1A${ESC}[2K  safe-plan  approved\rX\u202egnp.exe\u2028Y\u0007`;
+		const p = deniedWith("ctl", reason);
+		const s = shown(p, "ctl");
+		const visible =
+			"fine\\x1b[1A\\x1b[2K safe-plan approved\\x0dX\\u{202E}gnp.exe\\u{2028}Y\\x07";
+		assert.equal(s.listReason, visible);
+		assert.equal(s.statusReason, visible);
+		for (const out of [s.list, s.status]) {
+			for (const raw of [ESC, "\r", "\u0007", "\u202e", "\u2028"]) {
+				assert.ok(!out.includes(raw));
+			}
+		}
+		assert.equal(p.status("ctl").reason, reason);
+	});
+
+	it("a long reason is cut to 200 characters without splitting one", () => {
+		// U+1F600 takes two UTF-16 units, so a cut by units would split it
+		const reason = "\u{1f600}".repeat(500);
+		const p = deniedWith("long", reason);
+		const s = shown(p, "long");
+		for (const text of [s.listReason, s.statusReason]) {
+			assert.equal([...text].length, 200);
+			assert.equal(text, `${"\u{1f600}".repeat(199)}\u2026`);
+		}
+		const exact = "a".repeat(200);
+		const q = deniedWith("exact", exact);
+		assert.equal(shown(q, "exact").listReason, exact);
+		assert.equal(p.status("long").reason, reason);
+	});
+
+	it("padding does not push the rest of the reason onto a line of its own", () => {
+		// enough spaces to fill any terminal line several times over
+		const reason = `short${" ".repeat(600)}other-plan  approved`;
+		const p = deniedWith("padded", reason);
+		const s = shown(p, "padded");
+		assert.equal(s.listReason, "short other-plan approved");
+		assert.equal(s.statusReason, "short other-plan approved");
+	});
+
+	it("a reason far longer than what is looked at is still marked as cut", () => {
+		// Only the head of the file is examined; here that head is nearly all
+		// white space, so little is left to show, and the cut must still show.
+		const reason = `head${" ".repeat(20000)}\u{1f600}tail`;
+		const p = deniedWith("huge", reason);
+		const s = shown(p, "huge");
+		assert.equal(s.listReason, "head\u2026");
+		assert.equal(s.statusReason, "head\u2026");
+		assert.equal(p.status("huge").reason, reason);
+	});
+});
+
 // `plan show` is where a plan gets reviewed before it is approved, so on a
 // terminal nothing in the file may erase or reorder what is displayed.
 describe("badi plan show / approve: characters a terminal does not display", () => {
@@ -803,15 +1240,15 @@ describe("badi plan show / approve: characters a terminal does not display", () 
 		assert.equal(r.hidden, 5);
 	});
 
-	it("zero-width, bidi and tag characters become visible", () => {
+	it("zero-width, bidi and tag characters, the soft hyphen and the line separator become visible", () => {
 		const r = revealHiddenChars(
-			"a\u200bb\u200dc\u202ed\u2066e\u{e0041}f\u{e007f}g\u2060h",
+			"a\u200bb\u200dc\u202ed\u2066e\u{e0041}f\u{e007f}g\u2060h\u00adi\u2028j",
 		);
 		assert.equal(
 			r.text,
-			"a\\u{200B}b\\u{200D}c\\u{202E}d\\u{2066}e\\u{E0041}f\\u{E007F}g\\u{2060}h",
+			"a\\u{200B}b\\u{200D}c\\u{202E}d\\u{2066}e\\u{E0041}f\\u{E007F}g\\u{2060}h\\u{AD}i\\u{2028}j",
 		);
-		assert.equal(r.hidden, 7);
+		assert.equal(r.hidden, 9);
 	});
 
 	it("ordinary text, emoji and a leading byte order mark are left alone", () => {
@@ -826,6 +1263,34 @@ describe("badi plan show / approve: characters a terminal does not display", () 
 	it("each escape goes through the caller's marker", () => {
 		const r = revealHiddenChars(`a${ESC}b`, (s) => `<${s}>`);
 		assert.equal(r.text, "a<\\x1b>b");
+	});
+
+	// What `plan show` prints is decided by planTextForDisplay(). A test has no
+	// terminal to run the command on, so both branches are called directly.
+	it("show's text for a terminal has the hidden characters made visible and counted", () => {
+		const content = `# raw\nstep 1\n${ESC}[2K${ESC}[1AHIDDEN\rstep 2\r\n\u200b\n`;
+		const r = planTextForDisplay(content, true, (s) => `<${s}>`);
+		assert.equal(
+			r.text,
+			"# raw\nstep 1\n<\\x1b>[2K<\\x1b>[1AHIDDEN<\\x0d>step 2\n<\\u{200B}>\n",
+		);
+		assert.equal(r.hidden, 4);
+		// the marker is optional
+		assert.equal(planTextForDisplay(`a${ESC}b`, true).text, "a\\x1bb");
+		// nothing to reveal: the text is unchanged and nothing is counted
+		assert.deepEqual(planTextForDisplay("# plain\n", true), {
+			text: "# plain\n",
+			hidden: 0,
+		});
+	});
+
+	it("show's text for a pipe or a file is the plan as it is", () => {
+		const content = `# raw\nstep 1\n${ESC}[2K${ESC}[1AHIDDEN\rstep 2\r\n\u200b\n`;
+		// process.stdout.isTTY is undefined, not false, when it is not a terminal
+		for (const isTTY of [false, undefined]) {
+			const r = planTextForDisplay(content, isTTY, (s) => `<${s}>`);
+			assert.deepEqual(r, { text: content, hidden: 0 });
+		}
 	});
 
 	it("show prints the file as it is when the output is not a terminal", () => {
