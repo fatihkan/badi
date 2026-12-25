@@ -1,0 +1,37 @@
+# The image is built with "COPY . ." and installed from that copy, so anything
+# in the build context ends up inside the image. Keep a checkout's working
+# state and secrets out of it. (dist/ stays: the CLI reads templates from it.)
+
+# VCS and dependencies (installed fresh inside the image)
+.git
+node_modules
+*.tgz
+
+# Secrets and local tool config
+.env
+.env.*
+.mcp.json
+
+# Local notes and test scratch directories
+daily-notes
+.test-tmp
+.test-tmp-*
+.hook-sandbox
+
+# Working state under .claude/ (mirrors .npmignore, plus what a checkout adds)
+.claude/logs
+.claude/backups
+.claude/agent-memory
+.claude/daily-notes
+.claude/workspace
+.claude/plans
+.claude/plugins
+.claude/memory.md
+.claude/memory-archive.md
+.claude/knowledge-base.md
+.claude/knowledge-nominations.md
+.claude/settings.local.json
+.claude/commands.profile.json
+.claude/.compaction-occurred
+.claude/hooks/__counter
+.claude/hooks/quality-gate-active
