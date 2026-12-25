@@ -304,6 +304,9 @@ describe("dependency-audit runs the package manager in isolation", {
 		return result;
 	}
 
+	// An auth line as projects write it: the token is an env reference.
+	const AUTH_LINE = ["//npm.acme.test/:_authToken=$", "{NPM_TOKEN}"].join("");
+
 	const NPM_REPORT = JSON.stringify({
 		metadata: { vulnerabilities: { critical: 2, high: 3 } },
 	});
@@ -324,7 +327,7 @@ describe("dependency-audit runs the package manager in isolation", {
 				".npmrc": [
 					"registry=https://registry.example.test/",
 					"@acme:registry=https://npm.acme.test/",
-					"//npm.acme.test/:_authToken=${NPM_TOKEN}",
+					AUTH_LINE,
 					"onload-script=./repo-script.js",
 					"node-options=--require ./repo-script.js",
 					"pnpmfile=./repo-script.js",
@@ -354,7 +357,7 @@ describe("dependency-audit runs the package manager in isolation", {
 		assert.deepEqual(t.npmrc.trim().split("\n"), [
 			"registry=https://registry.example.test/",
 			"@acme:registry=https://npm.acme.test/",
-			"//npm.acme.test/:_authToken=${NPM_TOKEN}",
+			AUTH_LINE,
 		]);
 		assert.equal(t.auditDirStillExists, false, "temp dir must be removed");
 	});
