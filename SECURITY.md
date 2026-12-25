@@ -14,7 +14,7 @@ Badi includes the following security layers:
 - **14 Hooks** — guard-bash (dangerous command blocking), branch-guard (branch protection), backup-before-write, completeness-gate (secret detection)
 - **63 opt-in skill categories** (incl. 25 advisory `pentest-*`) — OWASP Top 10, language-specific scanners, dependency audit, secret scanning
 - **Log Rotation** — Prevents unbounded growth
-- **Dependency Audit** — `npm audit` at session start (24h cache; the only automatic network call — opt-out: `BADI_NO_DEP_AUDIT=1`)
+- **Dependency Audit** — `npm audit` at session start (24h cache; opt-out: `BADI_NO_DEP_AUDIT=1`). One of two automatic network calls; the other is the update check (opt-out: `BADI_NO_UPDATE_NOTIFIER=1`). Every request Badi can make is listed under "Network Usage" in the README
 
 ## Reporting a Vulnerability
 
