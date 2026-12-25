@@ -217,11 +217,35 @@ export function effectiveBranchForCommit(command, baseBranch) {
 }
 
 /**
+ * Keep a runtime directory out of version control by dropping a self-ignoring
+ * .gitignore into it ("*" also matches the .gitignore itself, so the directory
+ * disappears from `git status` entirely). Logs record commands and file
+ * paths, backups hold copies of edited files; neither belongs in a commit and
+ * a project is not guaranteed to ignore them. Never overwrites an existing
+ * file. Fails silently.
+ */
+export function ignoreRuntimeDir(dir) {
+	const file = join(dir, ".gitignore");
+	if (existsSync(file)) return;
+	try {
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			file,
+			"# Created by badi: local runtime data, not for version control.\n*\n",
+			{ encoding: "utf-8", flag: "wx" },
+		);
+	} catch {
+		/* no-op */
+	}
+}
+
+/**
  * Returns the log directory and file path, creating the directory if missing.
  */
 export function logPath(filename) {
 	const dir = join(projectRoot(), ".claude", "logs");
 	mkdirSync(dir, { recursive: true });
+	ignoreRuntimeDir(dir);
 	return join(dir, filename);
 }
 

@@ -13,8 +13,10 @@ process.on("unhandledRejection", _badiFailSafe);
 
 // Badi - Dependency Audit (SessionStart - New)
 // Security scan at session start with a 24-hour cache.
-// NOTE: `npm/yarn/pnpm audit` contacts the package registry — this is the
-// only automatic network call Badi makes. Opt out with BADI_NO_DEP_AUDIT=1.
+// NOTE: `npm/yarn/pnpm audit` contacts the package registry and sends it the
+// package names and versions from the lockfile. Opt out with
+// BADI_NO_DEP_AUDIT=1. (The other automatic network call is the CLI's update
+// check — lib/update-check.js, BADI_NO_UPDATE_NOTIFIER=1.)
 
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";

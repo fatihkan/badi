@@ -6,6 +6,45 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
 
 ## [Unreleased]
 
+### Security
+
+- **Watcher raporlari `.claude/workspace/watcher-reports/` altina
+  hapsedildi.** Watcher dosyasindaki `report_to` hicbir sinir olmadan
+  cozuluyor, sonra olusturulup sonuna ekleniyordu; eklenen satirlar watcher'in
+  kendi metnini tasiyor. Watcher dosyasi klonlanan bir repoyla gelebildigi icin
+  bu alan kullanicinin yazabildigi herhangi bir dosyaya ekleme yapabiliyordu:
+  `..` ile proje disina, ya da proje icinde git hook'larina, hook
+  script'lerine, `CLAUDE.md`'ye veya ajan prompt'larina. Raporlar artik rapor
+  dizini altinda `.md` dosyasi olmak zorunda. Kural watcher yuklenirken ve her
+  okuma/yazmadan once symlink'ler cozulerek tekrar kontrol ediliyor. **Davranis
+  degisikligi:** `report_to`'su baska yeri gosteren watcher artik yuklenmiyor.
+- **`badi agent install` TTY yokken shell watcher'i onaysiz kaydetmiyor.** y/N
+  sorusu yalnizca stdin TTY iken soruluyordu; script ya da kodlama ajani keyfi
+  bir komutu soru ve flag olmadan zamanlayiciya kaydedebiliyordu. TTY yoksa
+  komut artik `--yes` verilmedikce exit 1 ile cikiyor.
+- **Hook loglari ve yedekleri git'e girmiyor.** `.claude/logs/` ve
+  `.claude/backups/` badi'nin kuruldugu projelerde ignore edilmiyordu;
+  `git add -A` komut loglarini ve duzenlenen dosyalarin kopyalarini stage
+  ediyordu. Iki dizin de artik kendini ignore ediyor: dizine ilk yazan hook
+  icine `*` iceren bir `.gitignore` birakiyor. Orada zaten duran bir
+  `.gitignore`'a dokunulmuyor, projenin kok `.gitignore`'u degismiyor.
+- **`backup-before-write` kimlik bilgisi dosyalarini kopyalamiyor.** `.env`,
+  `.env.*`, `.npmrc`, `.netrc`, SSH ozel anahtarlari ve `*.pem` / `*.key` /
+  `*.p12` / `*.pfx` atlaniyor. Yedek, asil dosyanin ignore kurallarinin
+  eslesmedigi bir adla ikinci bir duz-metin kopyaydi.
+- **Kaynak checkout'tan calisan `badi init` / `badi update` yalnizca npm
+  tarball'inin gonderdigini kuruyor.** Paketin `.claude/` dizini ozyinelemeli
+  kopyalaniyordu; checkout'ta (`node bin/badi.js`, `npm link`, repodan build
+  edilen imaj) bu dizin checkout'un kendi hook loglarini, yedeklerini, ajan
+  bellegini, workspace notlarini ve `settings.local.json`'ini da tutuyor. Kopya
+  artik `package.json` `files` listesinden suzuluyor. npm kurulumlari hic
+  etkilenmedi. Qwen harness'i ayni filtreyi aliyor; yeni `.dockerignore` ayni
+  durumu repodan build edilen imajlarin disinda tutuyor.
+- **Bagimliliklar (yalnizca lockfile).** `npm audit fix`: production
+  advisory'leri 5 → 0 (`figlet`, `node-html-parser` ve selector yigini). Kalan
+  11'in hepsi dev-only araclarda (docs sitesi, markdown lint), uyumlu duzeltme
+  yok.
+
 ### Fixed
 
 - **`/review --comment` kullanilamiyordu.** Inline yorumlar zorunlu `commit_id`
@@ -56,6 +95,15 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   ekliyordu** (hook yalnizca `Write`'i koruyor, `Edit`'i degil). Daily note /
   task board artik birincil hedef; `memory.md`'ye her yazim once satir sayisini
   kontrol edip en fazla bir satir ekliyor.
+- **README "Network Usage" bolumu kodla uyusmuyordu.** Oturum basindaki
+  dependency audit'i tek otomatik istek olarak gosteriyordu, oysa update check
+  de her `badi` komutunda calisiyor (24s cache); hicbir payload yuklenmedigini
+  soyluyordu, oysa `badi ai review` staged diff'i, `badi ai translate` verilen
+  dosyayi Claude API'ye gonderiyor; tabloda `market`, `ssl` / `dns` / `whois`,
+  `plugin install`, `design`, `gh`, `publish`, `mobile`, watcher `http`
+  check'leri ve `security baseline` / `dev deps` registry cagrilari yoktu.
+  Bolum cagri noktalarindan yeniden yazildi (her istegin ne gonderdigi ve
+  opt-out'u ile); `SECURITY.md` buna gore duzeltildi.
 
 ## [1.38.1] - 2026-08-08
 

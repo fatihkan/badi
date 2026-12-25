@@ -6,6 +6,45 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
 
 ## [Unreleased]
 
+### Security
+
+- **Watcher reports are confined to `.claude/workspace/watcher-reports/`.**
+  `report_to` in a watcher file was resolved with no containment and then
+  created and appended to, and the appended lines carry text from the watcher
+  itself. A watcher file can arrive with a cloned repository, so the field could
+  append to any file the user can write: outside the project through `..`, or
+  inside it into git hooks, hook scripts, `CLAUDE.md` or agent prompts. Reports
+  must now be `.md` files under the reports directory. The rule is checked when
+  the watcher is loaded and again, with symlinks resolved, before any read or
+  write. **Behavior change:** a watcher whose `report_to` points elsewhere no
+  longer loads.
+- **`badi agent install` no longer registers a shell watcher without consent
+  when there is no TTY.** The y/N prompt only ran when stdin was a TTY, so a
+  script or a coding agent registered an arbitrary command with the scheduler
+  with no prompt and no flag. Without a TTY the command now exits 1 unless
+  `--yes` is passed.
+- **Hook logs and backups stay out of git.** `.claude/logs/` and
+  `.claude/backups/` were not ignored in projects badi was installed into, so
+  `git add -A` staged command logs and copies of edited files. Both directories
+  are now self-ignoring: the first hook that writes to one drops a `.gitignore`
+  containing `*` into it. A `.gitignore` already kept there is left alone, and
+  the project's root `.gitignore` is not touched.
+- **`backup-before-write` no longer copies credential files.** `.env`,
+  `.env.*`, `.npmrc`, `.netrc`, SSH private keys and `*.pem` / `*.key` /
+  `*.p12` / `*.pfx` are skipped. The backup was a second plaintext copy under a
+  name that the original's ignore rules do not match.
+- **`badi init` / `badi update` run from a source checkout install only what
+  the npm tarball ships.** The package's `.claude/` was copied recursively, and
+  in a checkout (`node bin/badi.js`, `npm link`, an image built from the repo)
+  that directory also holds the checkout's own hook logs, backups, agent
+  memory, workspace notes and `settings.local.json`. The copy is now filtered
+  through `package.json` `files`. npm installs were never affected. The Qwen
+  harness gets the same filter, and a new `.dockerignore` keeps that state out
+  of images built from the repo.
+- **Dependencies (lockfile only).** `npm audit fix`: production advisories
+  5 → 0 (`figlet`, `node-html-parser` and its selector stack). 11 remain, all
+  in dev-only tooling (docs site, markdown lint) with no compatible fix.
+
 ### Fixed
 
 - **`/review --comment` was unusable.** Inline comments were posted without
@@ -56,6 +95,15 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   cap** (the hook only guards `Write`, not `Edit`). The daily note / task board
   is now the primary destination; any `memory.md` write checks the line count
   first and adds at most one line.
+- **The README "Network Usage" section did not match the code.** It called the
+  session-start dependency audit the only automatic request, but the update
+  check also runs on any `badi` command (24h cache); it said no payload is ever
+  uploaded, but `badi ai review` sends the staged diff and `badi ai translate`
+  sends the named file to the Claude API; and the table omitted `market`,
+  `ssl` / `dns` / `whois`, `plugin install`, `design`, `gh`, `publish`,
+  `mobile`, watcher `http` checks and the registry calls of
+  `security baseline` / `dev deps`. Rewritten from the call sites, with what
+  each request sends and its opt-out; `SECURITY.md` corrected to match.
 
 ## [1.38.1] - 2026-08-08
 
