@@ -7,6 +7,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -443,6 +444,119 @@ describe("hooks-node: backup-before-write", () => {
 		);
 		assert.equal(r.status, 0);
 		assert.ok(!existsSync(join(dir, ".claude", "backups")));
+	});
+
+	// A backup is a second plaintext copy of the file. Credential files are
+	// skipped so that copy never exists.
+	for (const name of [
+		".env",
+		".env.local",
+		".env.production",
+		".npmrc",
+		".netrc",
+		"server.pem",
+		"tls.KEY",
+		"cert.p12",
+		"id_rsa",
+		"id_ed25519",
+	]) {
+		it(`does not back up the credential file ${name}`, () => {
+			writeFileSync(join(dir, name), "value", "utf-8");
+			const r = runHook(
+				"backup-before-write",
+				{ tool_input: { file_path: join(dir, name) } },
+				{ cwd: dir },
+			);
+			assert.equal(r.status, 0);
+			assert.ok(!existsSync(join(dir, ".claude", "backups")));
+		});
+	}
+
+	it("still backs up ordinary files whose names only resemble credential files", () => {
+		const today = new Date().toISOString().slice(0, 10);
+		for (const name of [
+			"environment.js",
+			"keys.js",
+			"dotenv.md",
+			"id_rsa.pub",
+		]) {
+			writeFileSync(join(dir, name), "value", "utf-8");
+			const r = runHook(
+				"backup-before-write",
+				{ tool_input: { file_path: join(dir, name) } },
+				{ cwd: dir },
+			);
+			assert.equal(r.status, 0);
+		}
+		const names = readdirSync(join(dir, ".claude", "backups", today));
+		for (const name of [
+			"environment.js",
+			"keys.js",
+			"dotenv.md",
+			"id_rsa.pub",
+		]) {
+			assert.ok(
+				names.some((n) => n.startsWith(`${name}.`)),
+				`${name} should have a backup`,
+			);
+		}
+	});
+});
+
+// Logs record commands and paths, backups hold copies of edited files. A
+// project that never listed .claude/logs/ and .claude/backups/ in its own
+// .gitignore used to pick both up with `git add -A`.
+describe("hooks-node: runtime directories stay out of git", () => {
+	let dir;
+	beforeEach(() => {
+		dir = setupTempProject();
+		writeFileSync(join(dir, "src.js"), "original", "utf-8");
+	});
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	function untracked() {
+		const r = spawnSync(
+			"git",
+			["status", "--porcelain", "--untracked-files=all"],
+			{ cwd: dir, encoding: "utf-8" },
+		);
+		assert.equal(r.status, 0);
+		return r.stdout;
+	}
+
+	it("logs and backups are invisible to git in a project with no .gitignore", () => {
+		assert.ok(!existsSync(join(dir, ".gitignore")));
+		runHook(
+			"log-changes",
+			{ tool_name: "Edit", tool_input: { file_path: join(dir, "src.js") } },
+			{ cwd: dir },
+		);
+		runHook(
+			"backup-before-write",
+			{ tool_input: { file_path: join(dir, "src.js") } },
+			{ cwd: dir },
+		);
+		// both hooks did write
+		assert.ok(existsSync(join(dir, ".claude", "logs", "audit-trail.md")));
+		const today = new Date().toISOString().slice(0, 10);
+		assert.equal(readdirSync(join(dir, ".claude", "backups", today)).length, 1);
+		const out = untracked();
+		assert.match(out, /src\.js/, "sanity: git does see the project file");
+		assert.doesNotMatch(out, /\.claude\/logs\//);
+		assert.doesNotMatch(out, /\.claude\/backups\//);
+	});
+
+	it("does not overwrite a .gitignore the project already keeps there", () => {
+		const custom = join(dir, ".claude", "logs", ".gitignore");
+		writeFileSync(custom, "!audit-trail.md\n", "utf-8");
+		runHook(
+			"log-changes",
+			{ tool_name: "Edit", tool_input: { file_path: join(dir, "src.js") } },
+			{ cwd: dir },
+		);
+		assert.equal(readFileSync(custom, "utf-8"), "!audit-trail.md\n");
 	});
 });
 

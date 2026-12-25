@@ -23,7 +23,12 @@ import {
 	statSync,
 } from "node:fs";
 import { basename, join } from "node:path";
-import { olderThan, projectRoot, readStdinJson } from "./_util.mjs";
+import {
+	ignoreRuntimeDir,
+	olderThan,
+	projectRoot,
+	readStdinJson,
+} from "./_util.mjs";
 
 const input = await readStdinJson();
 const filePath = input.tool_input?.file_path || input.tool_input?.path || "";
@@ -45,8 +50,18 @@ if (skipPatterns.some((p) => filePath.includes(p))) {
 	process.exit(0);
 }
 
+// Never copy credential files. A backup is a second plaintext copy that
+// outlives the edit, and the ignore rules written for the original (git,
+// Docker, sync tools) do not cover a differently named .bak.
+const SECRET_FILE =
+	/^(\.env(\..+)?|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519))$|\.(pem|key|p12|pfx)$/i;
+if (SECRET_FILE.test(basename(filePath))) {
+	process.exit(0);
+}
+
 const root = projectRoot();
 const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+ignoreRuntimeDir(join(root, ".claude", "backups"));
 const backupDir = join(root, ".claude", "backups", today);
 mkdirSync(backupDir, { recursive: true });
 
