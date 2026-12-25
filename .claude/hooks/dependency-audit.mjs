@@ -12,147 +12,160 @@ process.on("uncaughtException", _badiFailSafe);
 process.on("unhandledRejection", _badiFailSafe);
 
 // Badi - Dependency Audit (SessionStart - New)
-// Security scan at session start with a 24-hour cache.
+// Security scan at session start, cached per project.
 // NOTE: `npm/yarn/pnpm audit` contacts the package registry and sends it the
 // package names and versions from the lockfile. Opt out with
 // BADI_NO_DEP_AUDIT=1. (The other automatic network call is the CLI's update
 // check — lib/update-check.js, BADI_NO_UPDATE_NOTIFIER=1.)
 
-import { execSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	appendLog,
+	auditNotRunText,
+	auditTarget,
 	configDir,
 	incidentLine,
 	isoTimestamp,
 	logPath,
 	projectRoot,
+	runIsolatedAudit,
 	timestamp,
+	truncateLog,
 	writeContextInjection,
 } from "./_util.mjs";
 
 // Opt-out: skip the audit (and its registry call) entirely.
 if (process.env.BADI_NO_DEP_AUDIT) process.exit(0);
 
+const HOUR_MS = 3600 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+// A report is good for a day. A run that produced none is retried after an
+// hour: soon enough to notice the registry is back, rare enough that an
+// offline machine does not start a package manager at every session.
+const TTL_MS = { ran: DAY_MS, failed: HOUR_MS };
+const KEEP_ENTRIES_MS = 30 * DAY_MS;
+
 const root = projectRoot();
 // XDG_CONFIG_HOME-aware (finding #10).
 const cacheDirPath = configDir("badi");
 const cacheFile = join(cacheDirPath, "dep-audit-cache.json");
-mkdirSync(cacheDirPath, { recursive: true });
 
-// Detect the package manager
-let manager = "";
-let lockFile = "";
-if (existsSync(join(root, "package-lock.json"))) {
-	manager = "npm";
-	lockFile = join(root, "package-lock.json");
-} else if (existsSync(join(root, "yarn.lock"))) {
-	manager = "yarn";
-	lockFile = join(root, "yarn.lock");
-} else if (existsSync(join(root, "pnpm-lock.yaml"))) {
-	manager = "pnpm";
-	lockFile = join(root, "pnpm-lock.yaml");
+// Which lockfile, by the same regular-file rule the audit itself applies: a
+// lockfile that is a link is reported, never followed, hashed or cached.
+const target = auditTarget(root);
+if (!target) process.exit(0);
+const { manager } = target;
+
+// One entry per project root: { version: 2, projects: { "<root>": entry } }.
+// The older file held a single entry for every project, so one project's
+// result and its one-hour message throttle silenced the next project. A file
+// in that shape is read as empty.
+function readProjects() {
+	try {
+		const data = JSON.parse(readFileSync(cacheFile, "utf-8"));
+		const projects = data?.version === 2 ? data.projects : null;
+		if (projects && typeof projects === "object" && !Array.isArray(projects)) {
+			return projects;
+		}
+	} catch {
+		/* missing or corrupt: start empty */
+	}
+	return {};
+}
+
+const now = Date.now();
+const projects = readProjects();
+const cached = Object.hasOwn(projects, root) ? projects[root] : null;
+const entry = cached && typeof cached === "object" ? cached : null;
+const lastInjectedAt = Number(entry?.lastInjectedAt) || 0;
+
+function writeEntry(fields) {
+	const kept = Object.entries(projects).filter(([key, value]) => {
+		const age = now - new Date(value?.lastCheck).getTime();
+		// An unreadable date gives NaN, which fails the comparison and drops it.
+		return key !== root && age < KEEP_ENTRIES_MS;
+	});
+	kept.push([
+		root,
+		{
+			lastCheck: isoTimestamp(),
+			lockHash: target.lockHash,
+			manager,
+			lastInjectedAt,
+			...fields,
+		},
+	]);
+	try {
+		mkdirSync(cacheDirPath, { recursive: true });
+		// Sessions in two projects can start together; a rename never leaves a
+		// half-written file for the other one to read.
+		const tmp = `${cacheFile}.${process.pid}.tmp`;
+		writeFileSync(
+			tmp,
+			`${JSON.stringify({ version: 2, projects: Object.fromEntries(kept) })}\n`,
+			"utf-8",
+		);
+		renameSync(tmp, cacheFile);
+	} catch {
+		/* the cache is an optimisation; the result is still logged below */
+	}
+}
+
+let result;
+if (target.reason) {
+	result = { status: "skipped", reason: target.reason };
 } else {
+	if (entry && entry.lockHash === target.lockHash) {
+		const age = now - new Date(entry.lastCheck).getTime();
+		if (age >= 0 && age < (TTL_MS[entry.status] ?? 0)) process.exit(0);
+	}
+	// Never inside the project. The package manager gets an empty directory
+	// of its own holding only the lockfile and dependency-only manifests (see
+	// runIsolatedAudit in _util.mjs), so nothing the repository carries
+	// (.yarnrc yarn-path, .pnpmfile.cjs, .npmrc, a packageManager pin) is
+	// loaded or executed.
+	result = runIsolatedAudit(root, manager);
+}
+
+const ts = timestamp();
+const auditLog = logPath("dependency-audit.md");
+// A skip is not cached, so it is logged at every session start. Nothing else
+// trims this file, so it is kept to a bounded size here.
+const logAudit = (line) => {
+	appendLog(auditLog, line);
+	truncateLog(auditLog, 500, 250);
+};
+
+if (result.status !== "ran") {
+	// No report is not a clean report: nothing is recorded as 0/0. A skip is
+	// decided without starting anything, so it costs nothing to decide again
+	// and is not cached at all.
+	logAudit(`- \`${ts}\` | ${manager} | ${auditNotRunText(result)}`);
+	if (result.status === "failed") {
+		writeEntry({ status: "failed", critical: null, high: null });
+	}
 	process.exit(0);
 }
 
-// Lock file hash
-let lockHash = "";
-try {
-	const h = createHash("md5");
-	h.update(readFileSync(lockFile));
-	lockHash = h.digest("hex");
-} catch {
-	lockHash = "unknown";
-}
+const { critical, high, partial } = result;
+// At most one message an hour per project (reduces context noise).
+const shouldInject =
+	(critical > 0 || high > 0) && now - lastInjectedAt > HOUR_MS;
 
-// Cache check (24 hours + lock file hash)
-// v1.31.0+ D1 hotfix: added lastInjectedAt to the cache — the audit cache is fresh, but
-// Do not re-inject if the message is younger than 1 hour (reduce Claude context noise).
-let cachedInjectAt = 0;
-if (existsSync(cacheFile)) {
-	try {
-		const cache = JSON.parse(readFileSync(cacheFile, "utf-8"));
-		cachedInjectAt = cache.lastInjectedAt || 0;
-		if (cache.lastCheck && cache.lockHash === lockHash) {
-			const cachedEpoch = new Date(cache.lastCheck).getTime();
-			const diff = Date.now() - cachedEpoch;
-			if (diff < 86400 * 1000) process.exit(0);
-		}
-	} catch {
-		/* cache corrupt, continue */
-	}
-}
+writeEntry({
+	status: "ran",
+	critical,
+	high,
+	lastInjectedAt: shouldInject ? now : lastInjectedAt,
+});
 
-// Run the audit
-let critical = 0;
-let high = 0;
-try {
-	let auditOut;
-	if (manager === "npm") {
-		auditOut = execSync("npm audit --json", {
-			encoding: "utf-8",
-			cwd: root,
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-		const parsed = JSON.parse(auditOut || "{}");
-		critical = parsed.metadata?.vulnerabilities?.critical || 0;
-		high = parsed.metadata?.vulnerabilities?.high || 0;
-	} else if (manager === "yarn") {
-		auditOut = execSync("yarn audit --json", {
-			encoding: "utf-8",
-			cwd: root,
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-		const lines = auditOut.split("\n").filter(Boolean);
-		const last = JSON.parse(lines[lines.length - 1] || "{}");
-		critical = last.data?.vulnerabilities?.critical || 0;
-		high = last.data?.vulnerabilities?.high || 0;
-	} else if (manager === "pnpm") {
-		auditOut = execSync("pnpm audit --json", {
-			encoding: "utf-8",
-			cwd: root,
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-		const parsed = JSON.parse(auditOut || "{}");
-		critical = parsed.metadata?.vulnerabilities?.critical || 0;
-		high = parsed.metadata?.vulnerabilities?.high || 0;
-	}
-} catch {
-	/* audit failed, leave the counts at 0 */
-}
-
-// D1 hotfix: skip if the inject message is younger than 1 hour to avoid context noise
-const shouldInject = Date.now() - cachedInjectAt > 3600 * 1000;
-const nowMs = Date.now();
-
-// Save the cache (lastInjectedAt is only updated when we inject)
-writeFileSync(
-	cacheFile,
-	`${JSON.stringify({
-		lastCheck: isoTimestamp(),
-		lockHash,
-		critical,
-		high,
-		manager,
-		lastInjectedAt:
-			shouldInject && (critical > 0 || high > 0) ? nowMs : cachedInjectAt,
-	})}\n`,
-	"utf-8",
+logAudit(
+	`- \`${ts}\` | ${manager} | Critical: ${critical} | High: ${high}${
+		partial ? ` | partial (${result.reason})` : ""
+	}`,
 );
 
-const ts = timestamp();
-appendLog(
-	logPath("dependency-audit.md"),
-	`- \`${ts}\` | ${manager} | Critical: ${critical} | High: ${high}`,
-);
-
-// Inject additionalContext into Claude with the finding counts
-// (v1.31.0 fix: Anthropic 2.1.139 hook terminal-isolation compliance —
-//  old plain-text stdout never reached context; it went to the terminal).
-// D1 hotfix: do not re-inject when a message younger than 1 hour exists.
 if (critical > 0) {
 	appendLog(
 		logPath("incident-log.md"),
@@ -162,14 +175,19 @@ if (critical > 0) {
 			`${critical} critical vulnerabilities`,
 		),
 	);
-	if (shouldInject) {
-		writeContextInjection(
-			`[badi:dependency-audit] WARNING: ${critical} critical vulnerabilities detected. To fix: \`${manager} audit fix\``,
-		);
-	}
-} else if (high > 0 && shouldInject) {
+}
+
+// The text reaches the agent, and the counts come from a lockfile the
+// repository controls. So it states what was found and where the check ran,
+// and names no command: a package manager started in the project loads the
+// very files the isolated run keeps away from it.
+if (shouldInject) {
 	writeContextInjection(
-		`[badi:dependency-audit] Info: ${high} high-priority vulnerabilities. Details: \`${manager} audit\``,
+		`[badi:dependency-audit] ${critical} critical / ${high} high advisories for the lockfile ` +
+			`(${manager}, checked on an isolated copy outside the project${
+				partial ? "; part of the project was left out, see the hook log" : ""
+			}). Ask the user before running a package-manager command in this repository.`,
+		"SessionStart",
 	);
 }
 

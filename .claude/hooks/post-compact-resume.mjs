@@ -14,9 +14,13 @@ process.on("unhandledRejection", _badiFailSafe);
 // Badi - Post-Compaction Resume (SessionStart - Resumed)
 // Restores context after compaction.
 
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { projectRoot, writeContextInjection } from "./_util.mjs";
+import {
+	projectRoot,
+	removeLinkFree,
+	writeContextInjection,
+} from "./_util.mjs";
 
 const root = projectRoot();
 const marker = join(root, ".claude", ".compaction-occurred");
@@ -32,17 +36,15 @@ try {
 	/* no-op */
 }
 
-// Reset session counters
+// Reset session counters. Only regular files reached through real
+// directories are removed: with .claude/hooks a link, the files of that name
+// in the directory it points to are not this project's to delete.
 for (const f of [
 	join(root, ".claude", "hooks", "__counter"),
 	join(root, ".claude", "hooks", "quality-gate-active"),
 	marker,
 ]) {
-	try {
-		rmSync(f, { force: true });
-	} catch {
-		/* no-op */
-	}
+	removeLinkFree(f);
 }
 
 // v1.31.0 fix: Anthropic 2.1.139 hook terminal-isolation compliance.
@@ -55,5 +57,6 @@ writeContextInjection(
 		"2. Read the latest daily note\n" +
 		"3. Continue working on the in-progress task\n\n" +
 		"Priority: finish the half-done work.",
+	"SessionStart",
 );
 process.exit(0);

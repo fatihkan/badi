@@ -8,6 +8,9 @@ Thumbs.db
 daily-notes/
 .claude/hooks/__counter
 .claude/hooks/quality-gate-active
+# Version stamp `badi update` writes next to the hook scripts (per project,
+# never part of the package: package.json "files" excludes it too)
+.claude/hooks/.badi-hooks-version
 .claude/.compaction-occurred
 .claude/commands.profile.json
 .claude/plugins/*/node_modules/

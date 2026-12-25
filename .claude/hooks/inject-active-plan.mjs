@@ -13,25 +13,42 @@ process.on("unhandledRejection", _badiFailSafe);
 
 // Badi v1.30+ — Plan Injection Hook
 //
-// Fires on UserPromptSubmit. Reads plans in `.claude/plans/` carrying a
-// `<slug>.approved` marker and injects the plan markdown into Claude.
+// Fires on UserPromptSubmit and injects the markdown of approved plans in
+// `.claude/plans/` into Claude's context.
+//
+// What makes a plan approved is the record `badi plan approve` writes into
+// the user's config directory (<config>/badi/plan-approvals/), bound to this
+// project and to the plan's content. The `<slug>.approved` marker next to the
+// plan only says where to look: it is a file in the repository, so it can
+// arrive with a clone or a pull, and its content is never used. A plan with a
+// marker but no record, or one edited after it was approved, is not injected
+// until `badi plan approve <slug>` is run again.
 //
 // Configuration (env override):
 //   BADI_PLAN_INJECT_MAX_BYTES   Total injection cap (default 50KB)
 //   BADI_PLAN_INJECT_MAX_PLANS   Inject at most N plans (default 3)
 //   BADI_PLAN_INJECT_OFF         fully off with '1' / 'true' / 'off'
-//   BADI_HOOK_DEBUG              stderr trace (how many plans injected, how many bytes)
+//   BADI_HOOK_DEBUG              stderr trace (which plans were skipped and why,
+//                                how many were injected, how many bytes)
 //
 // Design notes:
-//   - denied / pending plans are not injected
+//   - denied / pending plans are not injected; a `<slug>.denied` marker
+//     outranks `<slug>.approved`
+//   - the plan is read once: the text that is injected is the text whose
+//     hash matched the approval record
 //   - exit silently when there are no plans (no-op)
 //   - A3 fix: the "</active-plan>" literal inside a plan body is escaped
 //     (prevents the XML-ish wrapper from closing early).
-//   - B2 fix: default cap 200KB -> 50KB (Claude context'in ~%6'si).
+//   - B2 fix: default cap 200KB -> 50KB (about 6% of Claude's context).
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { projectRoot, writeContextInjection } from "./_util.mjs";
+import {
+	PLAN_SLUG_RE,
+	projectRoot,
+	readApprovedPlan,
+	writeContextInjection,
+} from "./_util.mjs";
 
 const OFF =
 	process.env.BADI_PLAN_INJECT_OFF === "1" ||
@@ -58,24 +75,36 @@ function trace(msg) {
 	}
 }
 
-function listApprovedPlans(plansDir) {
+// lstat, so a link counts as an entry whatever it points at.
+function entryStat(path) {
+	try {
+		return lstatSync(path);
+	} catch {
+		return null;
+	}
+}
+
+// Plans that carry an `.approved` marker, newest first. The marker only
+// nominates a plan; whether it is approved is decided where it is read.
+function listMarkedPlans(plansDir) {
 	if (!existsSync(plansDir)) return [];
 	const out = [];
 	for (const f of readdirSync(plansDir)) {
 		if (!f.endsWith(".approved")) continue;
-		const slug = f.replace(/\.approved$/, "");
+		const slug = f.slice(0, -".approved".length);
+		// The slug ends up inside the injected wrapper; only the shape
+		// `badi plan` itself creates is accepted.
+		if (!PLAN_SLUG_RE.test(slug)) continue;
+		// `badi plan deny` writes this marker before anything else, so a
+		// denial holds even when the rest of it could not be completed.
+		if (entryStat(join(plansDir, `${slug}.denied`))) {
+			trace(`skip ${slug}: denied`);
+			continue;
+		}
 		const md = join(plansDir, `${slug}.md`);
-		if (!existsSync(md)) continue;
-		let approvedAt = null;
-		try {
-			const raw = readFileSync(join(plansDir, f), "utf-8").trim();
-			approvedAt = raw.split("\n")[0] || null;
-		} catch {}
-		let mtimeMs = 0;
-		try {
-			mtimeMs = statSync(md).mtimeMs;
-		} catch {}
-		out.push({ slug, mdPath: md, approvedAt, mtimeMs });
+		const st = entryStat(md);
+		if (!st) continue;
+		out.push({ slug, mdPath: md, mtimeMs: st.mtimeMs });
 	}
 	out.sort((a, b) => b.mtimeMs - a.mtimeMs);
 	return out;
@@ -91,30 +120,28 @@ function buildInjection(plans) {
 	if (plans.length === 0) return null;
 	const blocks = [];
 	let totalBytes = 0;
-	let injected = 0;
 	for (const p of plans) {
-		if (injected >= MAX_PLANS_TO_INJECT) break;
-		let body = "";
-		try {
-			body = readFileSync(p.mdPath, "utf-8");
-		} catch {
+		if (blocks.length >= MAX_PLANS_TO_INJECT) break;
+		// One read. `content` is the text whose hash matched the approval the
+		// user recorded; reading the file again here could return other text.
+		const plan = readApprovedPlan(p.mdPath);
+		if (plan.state !== "valid") {
+			trace(`skip ${p.slug}: local approval ${plan.state}`);
 			continue;
 		}
-		body = escapePlanBody(body);
 		const block = [
-			`<active-plan slug="${p.slug}" state="approved"${p.approvedAt ? ` approved-at="${p.approvedAt}"` : ""}>`,
-			body.trim(),
+			`<active-plan slug="${p.slug}" state="approved"${plan.approvedAt ? ` approved-at="${plan.approvedAt}"` : ""}>`,
+			escapePlanBody(plan.content).trim(),
 			"</active-plan>",
 		].join("\n");
 		if (totalBytes + block.length > MAX_TOTAL_BYTES) {
 			trace(
-				`cap reached at ${injected}/${plans.length} plans (${totalBytes} bytes)`,
+				`cap reached at ${blocks.length}/${plans.length} plans (${totalBytes} bytes)`,
 			);
 			break;
 		}
 		blocks.push(block);
 		totalBytes += block.length;
-		injected++;
 	}
 	if (blocks.length === 0) return null;
 	const header =
@@ -132,8 +159,7 @@ async function main() {
 	}
 	const root = projectRoot();
 	const plansDir = join(root, ".claude", "plans");
-	const plans = listApprovedPlans(plansDir);
-	const injection = buildInjection(plans);
+	const injection = buildInjection(listMarkedPlans(plansDir));
 	if (injection) {
 		writeContextInjection(injection);
 	}

@@ -27,6 +27,12 @@ import {
 	HARNESSES,
 	resolveHarnesses,
 } from "../lib/harnesses/index.js";
+import {
+	fetchJsonWithTimeout,
+	fetchWithTimeout,
+	refusedAddressReason,
+	validateUrl,
+} from "../lib/helpers.js";
 
 const __dirname = resolve(fileURLToPath(import.meta.url), "..");
 const CLI = resolve(__dirname, "..", "bin", "badi.js");
@@ -37,12 +43,30 @@ function mkTmp() {
 	return mkdtempSync(join(tmpdir(), "badi-harness-"));
 }
 
+// Home, config and state of a child process stay in the test's own directory,
+// and its PATH names a directory that does not exist: no scheduler and no
+// package manager is in reach.
+function childEnv(dir, extraEnv = {}) {
+	return {
+		...process.env,
+		HOME: dir,
+		USERPROFILE: dir,
+		XDG_CONFIG_HOME: join(dir, ".xdg"),
+		BADI_STATE_HOME: join(dir, ".badi-state"),
+		BADI_PREFS_HOME: dir,
+		BADI_NO_UPDATE_NOTIFIER: "1",
+		BADI_TELEMETRY: "off",
+		PATH: join(dir, "no-such-bin"),
+		...extraEnv,
+	};
+}
+
 function runCli(args, cwd, extraEnv = {}) {
-	return execFileSync("node", [CLI, ...args], {
+	return execFileSync(process.execPath, [CLI, ...args], {
 		encoding: "utf-8",
 		timeout: 20000,
 		cwd,
-		env: { ...process.env, BADI_PREFS_HOME: cwd, ...extraEnv },
+		env: childEnv(cwd, extraEnv),
 	});
 }
 
@@ -177,6 +201,46 @@ describe("claude adapter", () => {
 		writeFileSync(memPath, "# Ozel icerik - kayip olmasin");
 		claudeAdapter.update({ target: tmp, src: SRC, force: true });
 		assert.ok(readFileSync(memPath, "utf-8").includes("Ozel icerik"));
+	});
+
+	it("safe update preserves existing non-hook files but keeps hook scripts current", () => {
+		// Hook scripts are badi's code, not user content: a project that kept
+		// its old copies would never receive a fix made in the package.
+		const settings = join(tmp, ".claude", "settings.json");
+		const agent = join(tmp, ".claude", "agents", "auditor.md");
+		const hook = join(tmp, ".claude", "hooks", "guard-bash.mjs");
+		const mySettings = '{"permissions":{"allow":["Bash(ls:*)"]},"hooks":{}}\n';
+		writeFileSync(settings, mySettings);
+		writeFileSync(agent, "---\nname: auditor\n---\nmy own edit\n");
+		writeFileSync(hook, "// a hook script from an older badi\n");
+
+		const r = claudeAdapter.update({ target: tmp, src: SRC });
+
+		assert.equal(readFileSync(settings, "utf-8"), mySettings);
+		assert.ok(readFileSync(agent, "utf-8").includes("my own edit"));
+		assert.deepEqual(
+			readFileSync(hook),
+			readFileSync(join(SRC, "hooks", "guard-bash.mjs")),
+		);
+		assert.deepEqual(r.hooks.refreshed, [
+			{ file: "hooks/guard-bash.mjs", was: "differs" },
+		]);
+	});
+
+	it("doctor fails on a hook script that differs from the package", () => {
+		const hook = join(tmp, ".claude", "hooks", "guard-bash.mjs");
+		writeFileSync(hook, "// a hook script from an older badi\n");
+		const stale = claudeAdapter.doctor({ target: tmp });
+		assert.ok(stale.fail >= 1);
+		assert.equal(stale.pass + stale.warn + stale.fail, stale.checks.length);
+
+		claudeAdapter.update({ target: tmp, src: SRC });
+		const current = claudeAdapter.doctor({ target: tmp });
+		assert.equal(
+			current.checks.find((c) => c.label.startsWith("Hook scripts match"))
+				.status,
+			"pass",
+		);
 	});
 });
 
@@ -541,7 +605,7 @@ describe("preferences env var isolation", () => {
 			// Child ESM import: it gets cached after a dynamic import, so
 			// we use execFileSync with env instead of a separate child process.
 			const out = execFileSync(
-				"node",
+				process.execPath,
 				[
 					"-e",
 					`(async () => {
@@ -553,7 +617,7 @@ describe("preferences env var isolation", () => {
 				],
 				{
 					encoding: "utf-8",
-					env: { ...process.env, BADI_PREFS_HOME: tmp },
+					env: childEnv(tmp),
 				},
 			);
 			const [value, path] = out.trim().split("\n");
@@ -573,7 +637,7 @@ describe("preferences env var isolation", () => {
 		try {
 			assert.throws(() => {
 				execFileSync(
-					"node",
+					process.execPath,
 					[
 						"-e",
 						`(async () => {
@@ -583,7 +647,7 @@ describe("preferences env var isolation", () => {
 					],
 					{
 						encoding: "utf-8",
-						env: { ...process.env, BADI_PREFS_HOME: tmp },
+						env: childEnv(tmp),
 						stdio: "pipe",
 					},
 				);
@@ -723,5 +787,325 @@ describe("hookFilesFromSettings — doctor derives hooks from settings", () => {
 		assert.ok(wired.includes("guard-bash.mjs"));
 		assert.ok(wired.includes("inject-active-plan.mjs"));
 		assert.ok(!wired.includes("skill-router.mjs"), "skill-router is opt-in");
+	});
+});
+
+describe("URL guard: the address check", () => {
+	const LOCAL = "Local addresses are not supported";
+	const PRIVATE = "Private IP addresses are not supported";
+
+	it("refuses local and private addresses in every spelling", () => {
+		const refused = {
+			"127.0.0.1": LOCAL,
+			"127.255.255.254": LOCAL,
+			"0.0.0.0": LOCAL,
+			"0.1.2.3": LOCAL,
+			"::1": LOCAL,
+			"0:0:0:0:0:0:0:1": LOCAL,
+			"::": LOCAL,
+			"::127.0.0.1": LOCAL,
+			"::ffff:127.0.0.1": LOCAL,
+			"::ffff:7f00:1": LOCAL,
+			"0:0:0:0:0:FFFF:7F00:0001": LOCAL,
+			"::ffff:0:127.0.0.1": LOCAL,
+			"64:ff9b::127.0.0.1": LOCAL,
+			"2002:7f00:1::": LOCAL,
+			"10.0.0.1": PRIVATE,
+			"100.64.0.1": PRIVATE,
+			"100.127.255.255": PRIVATE,
+			"169.254.169.254": PRIVATE,
+			"172.16.0.1": PRIVATE,
+			"172.31.255.255": PRIVATE,
+			"192.0.0.192": PRIVATE,
+			"192.168.1.1": PRIVATE,
+			"224.0.0.1": PRIVATE,
+			"255.255.255.255": PRIVATE,
+			"::ffff:10.0.0.1": PRIVATE,
+			"::ffff:169.254.169.254": PRIVATE,
+			"64:ff9b::a00:1": PRIVATE,
+			"64:ff9b:1::1": PRIVATE,
+			"2002:a00:1::1": PRIVATE,
+			"fc00::1": PRIVATE,
+			"fdff:ffff::1": PRIVATE,
+			"fe80::1": PRIVATE,
+			"fe80::1%en0": PRIVATE,
+			"febf::1": PRIVATE,
+			"fec0::1": PRIVATE,
+			"ff02::1": PRIVATE,
+		};
+		for (const [address, reason] of Object.entries(refused)) {
+			assert.equal(refusedAddressReason(address), reason, address);
+		}
+		for (const noAddress of ["", "example.com", "1.2.3", undefined]) {
+			assert.equal(refusedAddressReason(noAddress), "Not an IP address");
+		}
+	});
+
+	it("lets public addresses through, the neighbours of refused ranges too", () => {
+		for (const address of [
+			"8.8.8.8",
+			"1.0.0.1",
+			"9.255.255.255",
+			"11.0.0.0",
+			"100.63.255.255",
+			"100.128.0.0",
+			"126.255.255.255",
+			"128.0.0.1",
+			"169.253.255.255",
+			"172.15.255.255",
+			"172.32.0.0",
+			"192.167.255.255",
+			"192.169.0.0",
+			"223.255.255.255",
+			"2606:4700:4700::1111",
+			"::ffff:8.8.8.8",
+			"64:ff9b::808:808",
+			"2002:808:808::1",
+			"fbff::1",
+		]) {
+			assert.equal(refusedAddressReason(address), null, address);
+		}
+	});
+
+	it("validateUrl applies it to the host as the URL parser reads it", () => {
+		for (const [url, message] of [
+			["http://localhost/", LOCAL],
+			["http://LOCALHOST./", LOCAL],
+			["http://api.localhost:8080/", LOCAL],
+			["http://[::1]/", LOCAL],
+			["http://[::]/", LOCAL],
+			["http://[::ffff:127.0.0.1]/", LOCAL],
+			["http://127.8.9.10/", LOCAL],
+			["http://127.1/", LOCAL],
+			["http://2130706433/", LOCAL],
+			["http://0x7f.0.0.1/", LOCAL],
+			["http://0/", LOCAL],
+			["http://100.64.0.1/", PRIVATE],
+			["http://[fe80::1]/", PRIVATE],
+			["http://[fd00::1]:3000/x", PRIVATE],
+			["http://192.168.1.1/", PRIVATE],
+			["ftp://example.com/", "Only http/https is supported: ftp:"],
+			["not a url", "Invalid URL: not a url"],
+		]) {
+			assert.throws(() => validateUrl(url), { message }, url);
+		}
+		// A name that merely starts like a private address is a name.
+		for (const url of [
+			"https://example.com/a?b=c",
+			"https://10.example.com/",
+			"https://notlocalhost/",
+			"http://8.8.8.8/",
+			"http://[2606:4700:4700::1111]/",
+		]) {
+			assert.equal(validateUrl(url).href, new URL(url).href);
+		}
+	});
+});
+
+describe("URL guard: fetchWithTimeout checks names and redirects", () => {
+	const PUBLIC = "93.184.216.34";
+	// A resolver and a server that exist only here. `names` maps a host to its
+	// addresses, `pages` a URL to its response; both record what was asked.
+	function net({ names = {}, pages = {} }) {
+		const asked = [];
+		const requests = [];
+		return {
+			asked,
+			requests,
+			opts: {
+				lookup: async (host, options) => {
+					asked.push(host);
+					assert.equal(options.all, true);
+					return (names[host] ?? [PUBLIC]).map((address) => ({ address }));
+				},
+				fetchImpl: async (url, init) => {
+					requests.push({ url, init, headers: new Headers(init.headers) });
+					assert.equal(init.redirect, "manual");
+					const page = pages[url];
+					return page ? page() : new Response("ok");
+				},
+			},
+		};
+	}
+	const to =
+		(location, status = 302) =>
+		() =>
+			new Response("moved", { status, headers: { location } });
+
+	it("requests a public host once and returns the response", async () => {
+		const n = net({});
+		const res = await fetchWithTimeout("https://a.example/x", {
+			...n.opts,
+			userAgent: "test-agent",
+			headers: { Accept: "text/plain" },
+		});
+		assert.equal(await res.text(), "ok");
+		assert.deepEqual(n.asked, ["a.example"]);
+		assert.equal(n.requests.length, 1);
+		assert.equal(n.requests[0].headers.get("user-agent"), "test-agent");
+		assert.equal(n.requests[0].headers.get("accept"), "text/plain");
+		// The stand-ins are not passed on as fetch options.
+		assert.equal("lookup" in n.requests[0].init, false);
+		assert.equal("fetchImpl" in n.requests[0].init, false);
+	});
+
+	it("does not resolve an address literal, and refuses a private one without a request", async () => {
+		const n = net({});
+		await fetchWithTimeout("http://8.8.8.8/", n.opts);
+		await fetchWithTimeout("http://[2606:4700:4700::1111]/", n.opts);
+		assert.deepEqual(n.asked, []);
+		assert.equal(n.requests.length, 2);
+		await assert.rejects(fetchWithTimeout("http://[::1]/", n.opts), {
+			message: "Local addresses are not supported",
+		});
+		assert.equal(n.requests.length, 2);
+	});
+
+	it("refuses a name when any of its addresses is refused", async () => {
+		const n = net({
+			names: {
+				"in.example": [PUBLIC, "10.0.0.5"],
+				"six.example": ["::1"],
+				"none.example": [],
+			},
+		});
+		await assert.rejects(fetchWithTimeout("https://in.example/", n.opts), {
+			message:
+				"Fetch: in.example resolves to 10.0.0.5: Private IP addresses are not supported",
+		});
+		await assert.rejects(fetchWithTimeout("https://six.example/", n.opts), {
+			message:
+				"Fetch: six.example resolves to ::1: Local addresses are not supported",
+		});
+		await assert.rejects(fetchWithTimeout("https://none.example/", n.opts), {
+			message: "Fetch: none.example has no address",
+		});
+		assert.deepEqual(n.requests, []);
+	});
+
+	it("reports a name that does not resolve in the style of a failed fetch", async () => {
+		const n = net({});
+		const lookup = async () => {
+			throw new Error("getaddrinfo ENOTFOUND gone.example");
+		};
+		await assert.rejects(
+			fetchWithTimeout("https://gone.example/", { ...n.opts, lookup }),
+			{ message: "Fetch: getaddrinfo ENOTFOUND gone.example" },
+		);
+		assert.deepEqual(n.requests, []);
+	});
+
+	it("the timeout also ends a lookup that never answers", async () => {
+		const n = net({});
+		await assert.rejects(
+			fetchWithTimeout("https://slow.example/", {
+				...n.opts,
+				lookup: () => new Promise(() => {}),
+				timeoutMs: 1,
+			}),
+			/^Error: Fetch: .*aborted/,
+		);
+		assert.deepEqual(n.requests, []);
+	});
+
+	it("follows a redirect, relative ones included, and checks each host", async () => {
+		const n = net({
+			pages: {
+				"https://a.example/x/": to("../y", 301),
+				"https://a.example/y": to("https://b.example/z"),
+				"https://b.example/z": () => Response.json({ done: true }),
+			},
+		});
+		assert.deepEqual(
+			await fetchJsonWithTimeout("https://a.example/x/", n.opts),
+			{ done: true },
+		);
+		assert.deepEqual(n.asked, ["a.example", "a.example", "b.example"]);
+	});
+
+	it("never requests a refused redirect target", async () => {
+		const cases = {
+			"http://127.0.0.1:9200/": "Local addresses are not supported",
+			"http://[::ffff:a9fe:a9fe]/": "Private IP addresses are not supported",
+			"//localhost/": "Local addresses are not supported",
+			"http://in.example/":
+				"in.example resolves to 192.168.0.9: Private IP addresses are not supported",
+			"file:///etc/hosts": "Only http/https is supported: file:",
+			"http://[bad": "redirect to an invalid URL: http://[bad",
+		};
+		for (const [location, reason] of Object.entries(cases)) {
+			const n = net({
+				names: { "in.example": ["192.168.0.9"] },
+				pages: { "https://a.example/": to(location) },
+			});
+			await assert.rejects(fetchWithTimeout("https://a.example/", n.opts), {
+				message: `Fetch: ${reason}`,
+			});
+			assert.equal(n.requests.length, 1, location);
+		}
+	});
+
+	it("follows five redirects and gives up at the sixth", async () => {
+		const pages = {};
+		for (let i = 0; i < 6; i++) {
+			pages[`https://a.example/${i}`] = to(`/${i + 1}`);
+		}
+		const five = net({ pages });
+		const res = await fetchWithTimeout("https://a.example/1", five.opts);
+		assert.equal(await res.text(), "ok");
+		assert.equal(five.requests.length, 6);
+
+		const six = net({ pages });
+		await assert.rejects(fetchWithTimeout("https://a.example/0", six.opts), {
+			message: "Fetch: more than 5 redirects",
+		});
+		assert.equal(six.requests.length, 6);
+	});
+
+	it("changes the request on the way as fetch does, and keeps credentials with their host", async () => {
+		const n = net({
+			pages: {
+				"https://a.example/same": to("/form", 307),
+				"https://a.example/form": to("https://b.example/", 302),
+			},
+		});
+		await fetchWithTimeout("https://a.example/same", {
+			...n.opts,
+			method: "POST",
+			body: "q=1",
+			headers: { Authorization: "test", "Content-Type": "text/plain" },
+		});
+		const [, form, last] = n.requests;
+		assert.equal(form.init.method, "POST");
+		assert.equal(form.init.body, "q=1");
+		assert.equal(form.headers.get("authorization"), "test");
+		assert.equal(last.init.method, "GET");
+		assert.equal("body" in last.init, false);
+		assert.equal(last.headers.get("content-type"), null);
+		assert.equal(last.headers.get("authorization"), null);
+		assert.ok(last.headers.get("user-agent"));
+	});
+
+	it("honours the caller's redirect mode, and leaves a 304 or a redirect without a target alone", async () => {
+		const pages = {
+			"https://a.example/": to("http://127.0.0.1/"),
+			"https://a.example/304": () => new Response(null, { status: 304 }),
+			"https://a.example/bare": () => new Response(null, { status: 302 }),
+		};
+		const n = net({ pages });
+		const manual = { ...n.opts, redirect: "manual" };
+		const res = await fetchWithTimeout("https://a.example/", manual);
+		assert.equal(res.status, 302);
+		await assert.rejects(
+			fetchWithTimeout("https://a.example/", { ...n.opts, redirect: "error" }),
+			{ message: "Fetch: unexpected redirect" },
+		);
+		for (const [path, status] of [
+			["304", 304],
+			["bare", 302],
+		]) {
+			const r = await fetchWithTimeout(`https://a.example/${path}`, n.opts);
+			assert.equal(r.status, status);
+		}
 	});
 });

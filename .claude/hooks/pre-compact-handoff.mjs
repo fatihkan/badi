@@ -14,7 +14,6 @@ process.on("unhandledRejection", _badiFailSafe);
 // Badi - Pre-Compaction State Save (PreCompact)
 // Saves state before automatic compaction.
 
-import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	appendLog,
@@ -22,14 +21,14 @@ import {
 	logPath,
 	projectRoot,
 	timestamp,
+	writeLinkFree,
 } from "./_util.mjs";
 
 const root = projectRoot();
-const claudeDir = join(root, ".claude");
-mkdirSync(claudeDir, { recursive: true });
-
 const ts = timestamp();
-writeFileSync(join(claudeDir, ".compaction-occurred"), ts, "utf-8");
+// Creates .claude when missing. Where .claude is a link, or the marker is
+// one, nothing is written: the time stamp would land in whatever it names.
+writeLinkFree(join(root, ".claude", ".compaction-occurred"), ts);
 
 appendLog(
 	logPath("incident-log.md"),

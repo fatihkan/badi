@@ -37,4 +37,12 @@ To run it in the background:
 badi agent install project-health
 \`\`\`
 
+Installing pins this watcher file: if the file changes later, the scheduled runs stop
+until you run the install command again.
+
+The pin covers the watcher file, not the scripts its commands call. The shell check
+runs "npm test" against the repository as it is at each run, so what it executes is
+whatever package.json and the test files say at that moment. Remove that check if you
+do not want that to run unattended.
+
 When you say \`/start\` in the morning, this watcher's alerts from the last 24 hours are added to the briefing.

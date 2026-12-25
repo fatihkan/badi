@@ -4,16 +4,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+	accessSync,
+	constants,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { delimiter, join, resolve } from "node:path";
+import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const __dirname = resolve(fileURLToPath(import.meta.url), "..");
@@ -30,15 +33,80 @@ const HOOKS_DIR = resolve(REPO_ROOT, ".claude", "hooks");
 // .hook-sandbox matches no skip pattern and is deterministic in all environments.
 const SANDBOX_BASE = join(REPO_ROOT, ".hook-sandbox");
 
-function runHook(name, stdin, opts = {}) {
+// Home, config and PATH of the hook runs.
+mkdirSync(SANDBOX_BASE, { recursive: true });
+const SCRATCH = mkdtempSync(join(SANDBOX_BASE, "badi-hook-env-"));
+after(() => rmSync(SCRATCH, { recursive: true, force: true }));
+
+function which(name) {
+	for (const dir of (process.env.PATH || "").split(delimiter)) {
+		if (!dir) continue;
+		const candidate = join(dir, name);
+		try {
+			accessSync(candidate, constants.X_OK);
+			return candidate;
+		} catch {
+			// keep looking
+		}
+	}
+	return null;
+}
+
+// The only program a hook under test can start: git, which the hooks use to
+// find the project root. No scheduler and no package manager is reachable. A
+// link to git cannot be made on Windows, which keeps its PATH.
+const POSIX = process.platform !== "win32";
+const BIN = join(SCRATCH, "bin");
+mkdirSync(BIN);
+if (POSIX) {
+	const git = which("git");
+	if (git) symlinkSync(git, join(BIN, "git"));
+}
+
+/** The environment of every hook run: nothing of the developer's is in reach. */
+function hookEnv(extra = {}) {
+	const env = { ...process.env };
+	let inherited = "";
+	for (const key of Object.keys(env)) {
+		if (key.toLowerCase() === "path") {
+			// Windows keeps its own spelling of the name; leave one PATH only.
+			inherited = env[key];
+			delete env[key];
+		} else if (key.startsWith("GIT_")) {
+			// Set when the tests are started from a git hook. GIT_DIR would send
+			// every `git rev-parse` of a hook to the repository the tests run in.
+			delete env[key];
+		}
+	}
+	return Object.assign(env, {
+		HOME: join(SCRATCH, "home"),
+		USERPROFILE: join(SCRATCH, "home"),
+		XDG_CONFIG_HOME: join(SCRATCH, "xdg"),
+		BADI_STATE_HOME: join(SCRATCH, "state"),
+		PATH: POSIX ? BIN : inherited,
+		...extra,
+	});
+}
+
+function runHook(name, stdin, opts) {
 	const file = join(HOOKS_DIR, `${name}.mjs`);
-	return spawnSync("node", [file], {
+	// No default working directory: it would be the repository the tests run in.
+	assert.ok(opts?.cwd, "runHook needs the project to run in");
+	return spawnSync(process.execPath, [file], {
 		input: typeof stdin === "string" ? stdin : JSON.stringify(stdin),
 		encoding: "utf-8",
 		timeout: 8000,
-		cwd: opts.cwd || REPO_ROOT,
-		env: { ...process.env, ...(opts.env || {}) },
+		cwd: opts.cwd,
+		env: hookEnv(opts.env),
 	});
+}
+
+/** Names of the backups in the project's day directories, whatever the day. */
+function backupNames(dir) {
+	const backups = join(dir, ".claude", "backups");
+	return readdirSync(backups)
+		.filter((name) => /^\d{4}-\d{2}-\d{2}$/.test(name))
+		.flatMap((day) => readdirSync(join(backups, day)));
 }
 
 function setupTempProject() {
@@ -51,7 +119,7 @@ function setupTempProject() {
 	// Make the sandbox its own git repo so the hooks' projectRoot()
 	// (git rev-parse --show-toplevel) call resolves to the sandbox rather than
 	// the main repo; otherwise logs/backups get written to the main repo root.
-	spawnSync("git", ["init", "-q"], { cwd: dir });
+	spawnSync("git", ["init", "-q"], { cwd: dir, env: hookEnv() });
 	return dir;
 }
 
@@ -127,7 +195,10 @@ describe("hooks-node: branch-guard", () => {
 	beforeEach(() => {
 		dir = setupTempProject();
 		// setupTempProject already ran git init (default branch); switch to feature.
-		spawnSync("git", ["checkout", "-b", "feature/test"], { cwd: dir });
+		spawnSync("git", ["checkout", "-b", "feature/test"], {
+			cwd: dir,
+			env: hookEnv(),
+		});
 	});
 	afterEach(() => {
 		rmSync(dir, { recursive: true, force: true });
@@ -161,7 +232,10 @@ describe("hooks-node: branch-guard (cwd/cd awareness, PR-C)", () => {
 	function mkRepo(branch) {
 		mkdirSync(SANDBOX_BASE, { recursive: true });
 		const d = mkdtempSync(join(SANDBOX_BASE, "badi-bg-"));
-		spawnSync("git", ["init", "-q", "-b", branch], { cwd: d });
+		spawnSync("git", ["init", "-q", "-b", branch], {
+			cwd: d,
+			env: hookEnv(),
+		});
 		dirs.push(d);
 		return d;
 	}
@@ -236,36 +310,52 @@ describe("hooks-node: branch-guard (cwd/cd awareness, PR-C)", () => {
 });
 
 describe("hooks-node: guard-bash", () => {
+	let dir;
+	beforeEach(() => {
+		dir = setupTempProject();
+	});
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true });
+	});
+
 	it("rm -rf / is blocked (HARD_BLOCK)", () => {
-		const r = runHook("guard-bash", {
-			tool_input: { command: "rm -rf /" },
-		});
+		const r = runHook(
+			"guard-bash",
+			{ tool_input: { command: "rm -rf /" } },
+			{ cwd: dir },
+		);
 		assert.equal(r.status, 0);
 		const out = JSON.parse(r.stdout.trim());
 		assert.equal(out.decision, "block");
 	});
 
 	it("git push --force is blocked (SOFT_BLOCK)", () => {
-		const r = runHook("guard-bash", {
-			tool_input: { command: "git push --force" },
-		});
+		const r = runHook(
+			"guard-bash",
+			{ tool_input: { command: "git push --force" } },
+			{ cwd: dir },
+		);
 		assert.equal(r.status, 0);
 		const out = JSON.parse(r.stdout.trim());
 		assert.equal(out.decision, "block");
 	});
 
 	it("a normal command passes through", () => {
-		const r = runHook("guard-bash", {
-			tool_input: { command: "ls -la" },
-		});
+		const r = runHook(
+			"guard-bash",
+			{ tool_input: { command: "ls -la" } },
+			{ cwd: dir },
+		);
 		assert.equal(r.status, 0);
 		assert.equal(r.stdout.trim(), "");
 	});
 
 	it("npm publish is logged but passes", () => {
-		const r = runHook("guard-bash", {
-			tool_input: { command: "npm publish" },
-		});
+		const r = runHook(
+			"guard-bash",
+			{ tool_input: { command: "npm publish" } },
+			{ cwd: dir },
+		);
 		assert.equal(r.status, 0);
 		assert.equal(r.stdout.trim(), "");
 	});
@@ -431,9 +521,7 @@ describe("hooks-node: backup-before-write", () => {
 			{ cwd: dir },
 		);
 		assert.equal(r.status, 0);
-		const today = new Date().toISOString().slice(0, 10);
-		const backupDir = join(dir, ".claude", "backups", today);
-		assert.ok(existsSync(backupDir));
+		assert.equal(backupNames(dir).length, 1);
 	});
 
 	it("skips /tmp/", () => {
@@ -473,7 +561,6 @@ describe("hooks-node: backup-before-write", () => {
 	}
 
 	it("still backs up ordinary files whose names only resemble credential files", () => {
-		const today = new Date().toISOString().slice(0, 10);
 		for (const name of [
 			"environment.js",
 			"keys.js",
@@ -488,7 +575,7 @@ describe("hooks-node: backup-before-write", () => {
 			);
 			assert.equal(r.status, 0);
 		}
-		const names = readdirSync(join(dir, ".claude", "backups", today));
+		const names = backupNames(dir);
 		for (const name of [
 			"environment.js",
 			"keys.js",
@@ -520,7 +607,7 @@ describe("hooks-node: runtime directories stay out of git", () => {
 		const r = spawnSync(
 			"git",
 			["status", "--porcelain", "--untracked-files=all"],
-			{ cwd: dir, encoding: "utf-8" },
+			{ cwd: dir, env: hookEnv(), encoding: "utf-8" },
 		);
 		assert.equal(r.status, 0);
 		return r.stdout;
@@ -540,8 +627,7 @@ describe("hooks-node: runtime directories stay out of git", () => {
 		);
 		// both hooks did write
 		assert.ok(existsSync(join(dir, ".claude", "logs", "audit-trail.md")));
-		const today = new Date().toISOString().slice(0, 10);
-		assert.equal(readdirSync(join(dir, ".claude", "backups", today)).length, 1);
+		assert.equal(backupNames(dir).length, 1);
 		const out = untracked();
 		assert.match(out, /src\.js/, "sanity: git does see the project file");
 		assert.doesNotMatch(out, /\.claude\/logs\//);
@@ -617,6 +703,12 @@ describe("hooks-node: pre-compact + post-compact roundtrip", () => {
 		assert.equal(post.status, 0);
 		assert.ok(!existsSync(marker));
 		assert.match(post.stdout, /Resuming after compaction/);
+		// The hook is wired to SessionStart; answering for another event is
+		// the defect the event-name argument was added to fix.
+		assert.equal(
+			JSON.parse(post.stdout.trim()).hookSpecificOutput.hookEventName,
+			"SessionStart",
+		);
 	});
 
 	it("post-compact passes when there is no marker", () => {

@@ -3,6 +3,9 @@
 // platforms. Real schtasks invocation is smoke-tested only on Windows + CI matrix.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { isWindows } from "../lib/platform.js";
 import taskscheduler from "../lib/schedulers/taskscheduler.js";
@@ -93,9 +96,19 @@ describe("taskscheduler.install dryRun", () => {
 
 describe("taskscheduler.uninstall dryRun", () => {
 	it("dryRun returns the existed flag", () => {
-		const r = taskscheduler.uninstall({ name: "x" }, { dryRun: true });
-		assert.equal(typeof r.existed, "boolean");
-		assert.match(r.plan, /Badi\\x/);
+		// Even a dry run asks schtasks whether the task exists. With a PATH
+		// that holds no program, the developer's own task list is not queried.
+		const empty = mkdtempSync(join(tmpdir(), "badi-tasks-"));
+		const prev = process.env.PATH;
+		process.env.PATH = empty;
+		try {
+			const r = taskscheduler.uninstall({ name: "x" }, { dryRun: true });
+			assert.equal(r.existed, false);
+			assert.match(r.plan, /Badi\\x/);
+		} finally {
+			process.env.PATH = prev;
+			rmSync(empty, { recursive: true, force: true });
+		}
 	});
 });
 

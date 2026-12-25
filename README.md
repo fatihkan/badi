@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/npm/dm/@fatihkan/badi?color=00d4ff&style=flat-square" alt="npm downloads per month" />
   <img src="https://img.shields.io/npm/dt/@fatihkan/badi?color=00d4ff&style=flat-square" alt="npm total downloads" />
   <img src="https://img.shields.io/npm/l/@fatihkan/badi?color=00d4ff&style=flat-square" alt="license" />
-  <img src="https://img.shields.io/badge/tests-1383%20passing-00d4ff?style=flat-square" alt="tests" />
+  <img src="https://img.shields.io/badge/tests-1939%20passing-00d4ff?style=flat-square" alt="tests" />
   <img src="https://img.shields.io/badge/node-%3E%3D20.11-00d4ff?style=flat-square" alt="node" />
 </p>
 
@@ -17,7 +17,7 @@
 npx @fatihkan/badi init && badi doctor   # ~2 minutes
 ```
 
-Beyond the guardrails, badi is a full Claude Code workflow layer — a daily ritual, code review, a virtual eng team, content & SEO — as **30 subagents, 86 commands, and 63 opt-in skills** you enable only when you need them. Works with Cursor, Gemini CLI, and Windsurf too. Built for the latest Claude — **Opus 4.8 / Sonnet 5 / Fable 5** · 1383 passing tests · MIT.
+Beyond the guardrails, badi is a full Claude Code workflow layer — a daily ritual, code review, a virtual eng team, content & SEO — as **30 subagents, 86 commands, and 63 opt-in skills** you enable only when you need them. Works with Cursor, Gemini CLI, and Windsurf too. Built for the latest Claude — **Opus 4.8 / Sonnet 5 / Fable 5** · 1939 passing tests · MIT.
 
 ## Demo
 
@@ -37,7 +37,7 @@ You could hand-roll your own slash commands and agents — many people do. Badi 
 - **Curated, not assembled** — 30 subagents and 86 commands that already work together (a virtual eng team, code review, content, mobile/SEO), instead of writing and maintaining each one yourself.
 - **One source, six harnesses** — author once in `.claude/`; compile to Claude Code, Cursor, Gemini CLI, Windsurf, AGENTS.md, and Qwen Code. Qwen Code is the only non-Claude target that carries the hooks, so the guardrails come with it.
 - **Opt-in by default** — skills load zero tokens until a prompt needs them, and profiles hide the commands you don't use.
-- **Tested** — 1383 passing tests, with releases gated on a docs/security sync check.
+- **Tested** — 1939 passing tests, with releases gated on a docs/security sync check.
 
 ## Install Options (v1.30.1+)
 
@@ -107,7 +107,7 @@ Claude is the canonical source. Qwen/Cursor/Gemini/Windsurf/AGENTS.md adapters c
 | **Market & App Store research** | `badi market discover/reviews/difficulty/wishlist/gaps` — competitor maps, demand×supply matrix (Reddit + App Store), opportunity gap cross-analysis; the `/market` command + `market-research` skill wrap the `market-researcher` agent for niche/opportunity synthesis |
 | **Multi-harness support (v1.12+, expanded v1.30+)** | Claude Code, Cursor, Gemini CLI, Windsurf, AGENTS.md — same `.claude/` source, 5 targets |
 | **Observability (v1.29+) + self-telemetry (v1.30+)** | Read Claude Code transcripts (`badi stats --session/--models/--cost`, `badi search`, `badi session`) + emit own command events (`badi events list/stats`, BADI_TELEMETRY=off to disable) |
-| **1383 passing tests** | CLI integration, harness adapters, schema/bundler/publish, watcher/scheduler, market, design, profile management, hook fail-safe resilience, secret-scan hardening, plugin manifest schema, transcript-reader, event emitter, vault frontmatter, hook-path anchoring, scoop manifest sync, settings-derived doctor hooks, consolidated semver, branch-guard cwd-awareness, deterministic stats fixtures, directory-module help-doctor |
+| **1939 passing tests** | CLI integration, harness adapters, schema/bundler/publish, watcher/scheduler, market, design, profile management, hook fail-safe resilience, secret-scan hardening, plugin manifest schema, transcript-reader, event emitter, vault frontmatter, hook-path anchoring, scoop manifest sync, settings-derived doctor hooks, consolidated semver, branch-guard cwd-awareness, deterministic stats fixtures, directory-module help-doctor |
 | **Content engine (English)** | Template inheritance, auto-generated posts, threads, newsletters, podcasts, case studies |
 | **WordPress + SEO + ASO + Mobile modules** | WP-CLI/REST, 20+ SEO checks, App Store + Play Store, crash/deeplink/OTA scaffolding |
 | **Modular architecture** | 38 command modules, `lib/harnesses/` adapter layer, ~6MB `.claude/` tree |
@@ -520,7 +520,7 @@ badi skills add security-check pentest-threat-model
 
 ```bash
 badi init [--target DIR] [--force] [--dry-run] [--harness ID]  # Configure (v1.12+: harness; v1.30+: windsurf, agents)
-badi update [--target DIR] [--force] [--harness ID]            # Update (--force overwrites)
+badi update [--target DIR] [--force] [--harness ID]            # Adds new files, refreshes hook scripts (--force overwrites the rest)
 badi doctor [--target DIR] [--harness ID]                      # Verify setup (auto-detects installed harnesses)
 badi list [--agents|--commands|--hooks|--skills|--mcp]  # List components
 badi plugin [install|remove|list|show|doctor|graph]     # Plugin management (v1.30+: apiVersion + dep graph)
@@ -547,6 +547,8 @@ badi commit|changelog [options]                                   # v1.6+
 badi ai [token|prompt-test|memory-diff|review|translate]          # v1.8+
 badi dev [deps|bundle|docker-lint|env-check|api-test]             # v1.8+
 ```
+
+A `badi plan` approval is recorded per machine and per checkout. An installed `badi agent` watcher is pinned: run `badi agent install` again after editing it.
 
 ## Agents (30)
 
@@ -619,13 +621,13 @@ badi completion fish > ~/.config/fish/completions/badi.fish
 A hook is defined in `.claude/settings.json` but the file is missing. Fix:
 
 ```bash
-badi update          # Adds missing files, preserves user customizations (recommended)
-badi doctor          # Verify 14 hooks are present
+badi update          # Adds missing files, brings the hook scripts up to date, preserves everything else (recommended)
+badi doctor          # Verify the 14 hooks are present and match the installed badi
 ```
 
 If the problem persists:
 ```bash
-badi update --force  # Force-refresh slash/agent/hook files (preserves memory/workspace)
+badi update --force  # Also overwrite commands, agents and settings.json (preserves memory/workspace)
 badi init --force    # Fully reinstall (user customizations are lost)
 chmod +x .claude/hooks/*.sh  # If files are not executable
 ```
@@ -663,7 +665,7 @@ Two requests happen without you asking for a network feature:
 | Automatic request | When | What is sent | Opt-out |
 |-------------------|------|--------------|---------|
 | Update check | Any `badi` command, at most once per 24h (skipped in CI) | A plain GET to `registry.npmjs.org` for the latest version number. No payload | `BADI_NO_UPDATE_NOTIFIER=1` |
-| Dependency audit hook | Session start, when a lockfile is present. Result cached for 24h; re-runs when the lockfile changes | `npm/yarn/pnpm audit` sends the package names and versions in your lockfile to the configured registry | `BADI_NO_DEP_AUDIT=1` |
+| Dependency audit hook | Session start, when a lockfile is present. Cached per project for 24h; re-runs when the lockfile changes, and after 1h when a run gave no report | `npm/yarn/pnpm audit`, run on an isolated copy outside the project, sends the package names and versions in your lockfile to your own default registry (yarn classic always asks its public one). No registry or auth setting from the project is forwarded, and a project that sets a custom default registry is not audited | `BADI_NO_DEP_AUDIT=1` |
 
 Everything else fires only when you run the command:
 
@@ -677,7 +679,7 @@ Everything else fires only when you run the command:
 | `badi lighthouse`, `badi a11y` | `googleapis.com/pagespeedonline` | The URL to analyze |
 | `badi aso *`, `badi market *` | `itunes.apple.com`, `play.google.com`, `reddit.com` | App ids and search keywords |
 | `badi ssl`, `badi dns`, `badi whois` | The domain's port 443, your DNS resolver, the registry's WHOIS server (port 43) | The domain name |
-| `badi security baseline`, `badi dev deps` | Package registry | Package names and versions (`audit`, `outdated`; `update` with `--apply-patch`) |
+| `badi security baseline`, `badi dev deps` | Package registry | Package names and versions (`audit`, `outdated`; `update` with `--apply-patch`). `baseline` audits the same isolated copy as the hook, under the same rules |
 | `badi plugin install` | GitHub (`git clone`) or the npm registry (`npm pack`) | The source you name. Downloads third-party content |
 | `badi design lint`, `badi design export` | npm registry | Downloads and runs a version-pinned package through `npx` |
 | `badi gh *`, `badi publish` | GitHub, npm | Whatever `gh`, `git push` and `npm publish` send |
@@ -690,7 +692,7 @@ See `lib/update-check.js`, `.claude/hooks/dependency-audit.mjs` and `lib/command
 
 ```bash
 npm install
-npm test           # 1383 tests across 242 suites
+npm test           # 1939 tests across 316 suites
 npm run lint       # Biome code-quality checks
 npm run format     # Biome formatting
 ```

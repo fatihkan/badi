@@ -1,41 +1,30 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 
 const BIN = join(import.meta.dirname, "..", "bin", "badi.js");
+const TMP = mkdtempSync(join(tmpdir(), "badi-wp-"));
+after(() => rmSync(TMP, { recursive: true, force: true }));
+
 const run = (...args) =>
-	execFileSync("node", [BIN, ...args], {
+	execFileSync(process.execPath, [BIN, ...args], {
 		encoding: "utf-8",
 		timeout: 10000,
+		cwd: TMP,
+		env: {
+			PATH: join(TMP, "empty-path"),
+			HOME: TMP,
+			USERPROFILE: TMP,
+			XDG_CONFIG_HOME: join(TMP, ".config"),
+			BADI_STATE_HOME: join(TMP, "state"),
+			BADI_NO_UPDATE_NOTIFIER: "1",
+		},
 	}).trim();
 
 describe("badi wp", () => {
-	const configDir = join(homedir(), ".config", "badi");
-	const sitesFile = join(configDir, "wp-sites.json");
-	let backup = null;
-
-	before(() => {
-		if (existsSync(sitesFile)) {
-			backup = readFileSync(sitesFile, "utf-8");
-		}
-	});
-
-	after(() => {
-		if (backup) {
-			writeFileSync(sitesFile, backup);
-		} else if (existsSync(sitesFile)) {
-			// Testten once dosya yoktu — temizle
-			try {
-				rmSync(sitesFile);
-			} catch {
-				/* */
-			}
-		}
-	});
-
 	it("shows help", () => {
 		const out = run("wp", "--help");
 		assert.ok(out.includes("WordPress Management"));
