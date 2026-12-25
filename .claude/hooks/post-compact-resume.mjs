@@ -55,5 +55,6 @@ writeContextInjection(
 		"2. Read the latest daily note\n" +
 		"3. Continue working on the in-progress task\n\n" +
 		"Priority: finish the half-done work.",
+	"SessionStart",
 );
 process.exit(0);

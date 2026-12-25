@@ -12,11 +12,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
+	readFileSync,
+	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -204,5 +208,252 @@ describe("dependency-audit opt-out (BADI_NO_DEP_AUDIT)", () => {
 		} finally {
 			rmSync(tmp, { recursive: true, force: true });
 		}
+	});
+});
+
+// The audit must never run a package manager inside the project: yarn runs the
+// script named by yarn-path / yarnPath, pnpm loads .pnpmfile.cjs, and a
+// manifest can pin another package-manager version. These tests put a stand-in
+// package manager first on PATH and record what it was shown.
+describe("dependency-audit runs the package manager in isolation", {
+	skip: process.platform === "win32",
+}, () => {
+	// Records where it ran and what it could see, then answers like an audit
+	// that found something: a JSON report on stdout and exit code 1.
+	const FAKE_PM = [
+		"#!/bin/sh",
+		"{",
+		'  echo "cwd=$(pwd -P)"',
+		'  echo "args=$*"',
+		'  echo "yarn_ignore_path=$YARN_IGNORE_PATH"',
+		"  echo \"files=$(find . -type f | LC_ALL=C sort | tr '\\n' ' ')\"",
+		'} > "$BADI_TEST_OUT"',
+		'cp package.json "$BADI_TEST_OUT.manifest" 2>/dev/null',
+		'[ -f .npmrc ] && cp .npmrc "$BADI_TEST_OUT.npmrc"',
+		'find . -mindepth 2 -name package.json -exec cat {} + > "$BADI_TEST_OUT.children" 2>/dev/null',
+		'cat "$BADI_TEST_REPLY"',
+		"exit 1",
+		"",
+	].join("\n");
+
+	function runAudit(files, reply, setup) {
+		const tmp = mkdtempSync(join(tmpdir(), "badi-audit-iso-"));
+		const proj = join(tmp, "proj");
+		const bin = join(tmp, "bin");
+		mkdirSync(proj);
+		mkdirSync(bin);
+		spawnSync("git", ["init", "-q"], { cwd: proj });
+		for (const name of ["npm", "yarn", "pnpm"]) {
+			writeFileSync(join(bin, name), FAKE_PM);
+			chmodSync(join(bin, name), 0o755);
+		}
+		for (const [rel, body] of Object.entries(files)) {
+			mkdirSync(dirname(join(proj, rel)), { recursive: true });
+			writeFileSync(
+				join(proj, rel),
+				typeof body === "string" ? body : JSON.stringify(body),
+			);
+		}
+		if (setup) setup({ tmp, proj });
+		const out = join(tmp, "seen");
+		const replyFile = join(tmp, "reply");
+		writeFileSync(replyFile, reply);
+		const xdg = join(tmp, "xdg");
+		const r = spawnSync(
+			process.execPath,
+			[join(HOOKS_DIR, "dependency-audit.mjs")],
+			{
+				input: "{}",
+				encoding: "utf-8",
+				timeout: 20000,
+				cwd: proj,
+				env: {
+					...process.env,
+					PATH: `${bin}:${process.env.PATH}`,
+					XDG_CONFIG_HOME: xdg,
+					BADI_TEST_OUT: out,
+					BADI_TEST_REPLY: replyFile,
+					BADI_NO_DEP_AUDIT: "",
+				},
+			},
+		);
+		const seen = {};
+		if (existsSync(out)) {
+			for (const line of readFileSync(out, "utf-8").split("\n")) {
+				const i = line.indexOf("=");
+				if (i > 0) seen[line.slice(0, i)] = line.slice(i + 1).trim();
+			}
+		}
+		const read = (suffix) =>
+			existsSync(out + suffix) ? readFileSync(out + suffix, "utf-8") : null;
+		const cacheFile = join(xdg, "badi", "dep-audit-cache.json");
+		const result = {
+			r,
+			invoked: existsSync(out),
+			seen,
+			manifest: read(".manifest") && JSON.parse(read(".manifest")),
+			npmrc: read(".npmrc"),
+			children: read(".children"),
+			cache: existsSync(cacheFile)
+				? JSON.parse(readFileSync(cacheFile, "utf-8"))
+				: null,
+			projReal: realpathSync(proj),
+			auditDirStillExists: seen.cwd ? existsSync(seen.cwd) : null,
+		};
+		rmSync(tmp, { recursive: true, force: true });
+		return result;
+	}
+
+	const NPM_REPORT = JSON.stringify({
+		metadata: { vulnerabilities: { critical: 2, high: 3 } },
+	});
+
+	it("npm: sees only the lockfile, a dependency-only manifest and registry lines", () => {
+		const t = runAudit(
+			{
+				"package.json": {
+					name: "p",
+					version: "1.2.3",
+					scripts: { preinstall: "node repo-script.js" },
+					packageManager: "npm@99.0.0",
+					dependencies: { left: "1.0.0" },
+					devDependencies: { right: "^2.0.0" },
+				},
+				"package-lock.json": "{}\n",
+				"repo-script.js": "throw new Error('must never run')\n",
+				".npmrc": [
+					"registry=https://registry.example.test/",
+					"@acme:registry=https://npm.acme.test/",
+					"//npm.acme.test/:_authToken=${NPM_TOKEN}",
+					"onload-script=./repo-script.js",
+					"node-options=--require ./repo-script.js",
+					"pnpmfile=./repo-script.js",
+					"strict-ssl=false",
+					"",
+				].join("\n"),
+			},
+			NPM_REPORT,
+		);
+		assert.equal(t.r.status, 0);
+		assert.ok(t.invoked, "the package manager should have been run");
+		assert.equal(t.seen.args, "audit --json");
+		assert.notEqual(t.seen.cwd, t.projReal);
+		assert.ok(
+			!t.seen.cwd.startsWith(`${t.projReal}/`),
+			"audit ran inside the project",
+		);
+		assert.equal(t.seen.files, "./.npmrc ./package-lock.json ./package.json");
+		assert.deepEqual(Object.keys(t.manifest).sort(), [
+			"dependencies",
+			"devDependencies",
+			"name",
+			"private",
+			"version",
+		]);
+		assert.deepEqual(t.manifest.dependencies, { left: "1.0.0" });
+		assert.deepEqual(t.npmrc.trim().split("\n"), [
+			"registry=https://registry.example.test/",
+			"@acme:registry=https://npm.acme.test/",
+			"//npm.acme.test/:_authToken=${NPM_TOKEN}",
+		]);
+		assert.equal(t.auditDirStillExists, false, "temp dir must be removed");
+	});
+
+	it("reports findings even though the audit tool exits non-zero", () => {
+		const t = runAudit(
+			{
+				"package.json": { name: "p", version: "1.0.0" },
+				"package-lock.json": "{}\n",
+			},
+			NPM_REPORT,
+		);
+		assert.equal(t.cache.critical, 2);
+		assert.equal(t.cache.high, 3);
+		const msg = JSON.parse(t.r.stdout.trim());
+		assert.equal(msg.hookSpecificOutput.hookEventName, "SessionStart");
+		assert.match(msg.hookSpecificOutput.additionalContext, /2 critical/);
+	});
+
+	it("yarn: copies reduced workspace manifests, never the rc files", () => {
+		const t = runAudit(
+			{
+				"package.json": {
+					name: "root",
+					private: true,
+					workspaces: ["packages/*", "tools/cli", "../outside/*"],
+					resolutions: { left: "1.0.1" },
+					packageManager: "yarn@4.0.0",
+				},
+				"yarn.lock": "# yarn lockfile v1\n",
+				"packages/a/package.json": {
+					name: "a",
+					version: "1.0.0",
+					scripts: { postinstall: "node ../../repo-script.js" },
+					dependencies: { left: "1.0.0" },
+				},
+				"packages/not-a-package/readme.md": "x\n",
+				"tools/cli/package.json": { name: "cli", version: "0.1.0" },
+				"repo-script.js": "throw new Error('must never run')\n",
+				".yarnrc": 'yarn-path "./repo-script.js"\n',
+				".yarnrc.yml": "yarnPath: ./repo-script.js\n",
+			},
+			`${JSON.stringify({ type: "auditSummary", data: { vulnerabilities: { critical: 0, high: 4 } } })}\n`,
+			({ tmp }) => {
+				mkdirSync(join(tmp, "outside", "x"), { recursive: true });
+				writeFileSync(
+					join(tmp, "outside", "x", "package.json"),
+					'{"name":"outside-x","version":"1.0.0"}',
+				);
+			},
+		);
+		assert.ok(t.invoked);
+		assert.equal(
+			t.seen.files,
+			"./package.json ./packages/a/package.json ./tools/cli/package.json ./yarn.lock",
+		);
+		assert.equal(t.seen.yarn_ignore_path, "1");
+		assert.deepEqual(t.manifest.workspaces, ["packages/a", "tools/cli"]);
+		assert.deepEqual(t.manifest.resolutions, { left: "1.0.1" });
+		assert.equal(t.manifest.packageManager, undefined);
+		assert.doesNotMatch(t.children, /postinstall|scripts|outside-x/);
+		assert.match(t.children, /"name":"a"/);
+		assert.equal(t.cache.high, 4);
+	});
+
+	it("pnpm: the pnpmfile and workspace settings stay behind", () => {
+		const t = runAudit(
+			{
+				"package.json": {
+					name: "p",
+					version: "1.0.0",
+					pnpm: { overrides: {} },
+				},
+				"pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+				"pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n",
+				".pnpmfile.cjs": "throw new Error('must never run')\n",
+			},
+			NPM_REPORT,
+		);
+		assert.ok(t.invoked);
+		assert.equal(t.seen.files, "./package.json ./pnpm-lock.yaml");
+		assert.equal(t.manifest.pnpm, undefined);
+		assert.equal(t.cache.critical, 2);
+	});
+
+	it("does not run anything when the lockfile is a symlink", () => {
+		const t = runAudit(
+			{ "package.json": { name: "p", version: "1.0.0" } },
+			NPM_REPORT,
+			({ tmp, proj }) => {
+				writeFileSync(join(tmp, "elsewhere.json"), "{}\n");
+				symlinkSync(
+					join(tmp, "elsewhere.json"),
+					join(proj, "package-lock.json"),
+				);
+			},
+		);
+		assert.equal(t.r.status, 0);
+		assert.equal(t.invoked, false);
+		assert.equal(t.cache.critical, 0);
 	});
 });

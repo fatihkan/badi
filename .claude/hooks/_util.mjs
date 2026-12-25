@@ -8,17 +8,22 @@
 // Zero external dependencies. Reads JSON stdin, creates log directories,
 // detects the project root. All hooks share this module.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import {
 	appendFileSync,
+	copyFileSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
+	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
+	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 /**
@@ -279,13 +284,15 @@ export function writeDecision(decision, reason) {
 }
 
 /**
- * UserPromptSubmit hook output: write additionalContext.
+ * Hook output: write additionalContext for the event the hook is wired to.
+ * `hookEventName` has to name that event — a SessionStart hook that reports
+ * "UserPromptSubmit" is answering for the wrong event.
  */
-export function writeContextInjection(text) {
+export function writeContextInjection(text, eventName = "UserPromptSubmit") {
 	process.stdout.write(
 		`${JSON.stringify({
 			hookSpecificOutput: {
-				hookEventName: "UserPromptSubmit",
+				hookEventName: eventName,
 				additionalContext: text,
 			},
 		})}\n`,
@@ -383,4 +390,267 @@ export function commandAvailable(cmd) {
 export function configDir(app) {
 	const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
 	return join(base, app);
+}
+
+// ─── Isolated dependency audit ───
+//
+// `npm|yarn|pnpm audit` must not run inside the project. A package manager
+// executes or obeys files it finds there: yarn runs the script named by
+// `yarn-path` (.yarnrc) or `yarnPath` (.yarnrc.yml), pnpm loads
+// .pnpmfile.cjs, and a manifest can ask for another package-manager version or
+// plugin to be fetched and run. In a repository that arrived from somewhere
+// else, that is code execution at session start, before the user has decided
+// to run anything from it.
+//
+// So the audit runs in an empty temp directory that holds only the lockfile,
+// manifests reduced to their dependency fields, and the registry/auth lines of
+// the project .npmrc. Nothing else from the project is visible to the tool.
+
+const AUDIT_LOCKFILES = {
+	npm: "package-lock.json",
+	yarn: "yarn.lock",
+	pnpm: "pnpm-lock.yaml",
+};
+const AUDIT_DEP_FIELDS = [
+	"dependencies",
+	"devDependencies",
+	"optionalDependencies",
+	"peerDependencies",
+];
+const AUDIT_MAX_WORKSPACES = 300;
+const AUDIT_MAX_DEPTH = 8;
+// .npmrc lines that only say where to ask and how to authenticate. Everything
+// else (script hooks, pnpmfile paths, TLS switches) stays behind.
+const NPMRC_KEEP =
+	/^\s*(?:(?:@[\w.-]+:)?registry|\/\/[^\s=]+:(?:_authToken|_auth|_password|username)|always-auth)\s*=/;
+
+function isRegularFile(p) {
+	try {
+		return lstatSync(p).isFile();
+	} catch {
+		return false;
+	}
+}
+
+function isRealDir(p) {
+	try {
+		return lstatSync(p).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+function stringMap(value) {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+	const out = {};
+	for (const [k, v] of Object.entries(value)) {
+		if (typeof v === "string") out[k] = v;
+	}
+	return Object.keys(out).length ? out : null;
+}
+
+/** package.json reduced to identity + dependency maps. null if unreadable. */
+function readReducedManifest(file) {
+	if (!isRegularFile(file)) return null;
+	let pkg;
+	try {
+		pkg = JSON.parse(readFileSync(file, "utf-8"));
+	} catch {
+		return null;
+	}
+	if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return null;
+	const reduced = {
+		name: typeof pkg.name === "string" && pkg.name ? pkg.name : "audit-target",
+		version:
+			typeof pkg.version === "string" && pkg.version ? pkg.version : "0.0.0",
+		private: true,
+	};
+	for (const field of AUDIT_DEP_FIELDS) {
+		const map = stringMap(pkg[field]);
+		if (map) reduced[field] = map;
+	}
+	return { reduced, pkg };
+}
+
+function workspacePatterns(pkg) {
+	const raw = Array.isArray(pkg.workspaces)
+		? pkg.workspaces
+		: Array.isArray(pkg.workspaces?.packages)
+			? pkg.workspaces.packages
+			: [];
+	return raw
+		.filter((p) => typeof p === "string" && p && !p.startsWith("!"))
+		.map((p) => p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, ""))
+		.filter(
+			(p) =>
+				p &&
+				!p.startsWith("/") &&
+				!/^[A-Za-z]:/.test(p) &&
+				!p.split("/").includes(".."),
+		);
+}
+
+function childDirs(dir) {
+	try {
+		return readdirSync(dir, { withFileTypes: true })
+			.filter(
+				(e) =>
+					e.isDirectory() &&
+					e.name !== "node_modules" &&
+					!e.name.startsWith("."),
+			)
+			.map((e) => e.name);
+	} catch {
+		return [];
+	}
+}
+
+/** Workspace directories (relative, "/"-separated) that hold a package.json. */
+function expandWorkspaceDirs(root, patterns) {
+	const found = new Set();
+	const visit = (abs, rel, segs, depth) => {
+		if (found.size >= AUDIT_MAX_WORKSPACES || depth > AUDIT_MAX_DEPTH) return;
+		if (segs.length === 0) {
+			if (rel && isRegularFile(join(abs, "package.json"))) found.add(rel);
+			return;
+		}
+		const [seg, ...rest] = segs;
+		const step = (name, nextSegs) =>
+			visit(
+				join(abs, name),
+				rel ? `${rel}/${name}` : name,
+				nextSegs,
+				depth + 1,
+			);
+		if (seg === "**") {
+			visit(abs, rel, rest, depth);
+			for (const name of childDirs(abs)) step(name, segs);
+		} else if (seg.includes("*")) {
+			const re = new RegExp(
+				`^${seg
+					.split("*")
+					.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+					.join("[^/]*")}$`,
+			);
+			for (const name of childDirs(abs)) if (re.test(name)) step(name, rest);
+		} else if (seg !== "." && isRealDir(join(abs, seg))) {
+			step(seg, rest);
+		}
+	};
+	for (const p of patterns) visit(root, "", p.split("/"), 0);
+	return [...found].sort();
+}
+
+/**
+ * Build the isolated audit directory for `manager` ("npm" | "yarn" | "pnpm").
+ * Returns its path, or null when there is nothing safe to audit (unknown
+ * manager, lockfile missing or not a regular file). The caller removes it.
+ */
+export function prepareAuditDir(root, manager) {
+	const lockName = AUDIT_LOCKFILES[manager];
+	if (!lockName) return null;
+	const lock = join(root, lockName);
+	if (!isRegularFile(lock)) return null;
+	const dir = mkdtempSync(join(tmpdir(), "badi-audit-"));
+	try {
+		copyFileSync(lock, join(dir, lockName));
+		const rootManifest = readReducedManifest(join(root, "package.json"));
+		const manifest = rootManifest?.reduced ?? {
+			name: "audit-target",
+			version: "0.0.0",
+			private: true,
+		};
+		if (rootManifest) {
+			const workspaces = [];
+			const patterns = workspacePatterns(rootManifest.pkg);
+			for (const rel of patterns.length
+				? expandWorkspaceDirs(root, patterns)
+				: []) {
+				const child = readReducedManifest(join(root, rel, "package.json"));
+				if (!child) continue;
+				mkdirSync(join(dir, rel), { recursive: true });
+				writeFileSync(
+					join(dir, rel, "package.json"),
+					`${JSON.stringify(child.reduced)}\n`,
+				);
+				workspaces.push(rel);
+			}
+			if (workspaces.length) manifest.workspaces = workspaces;
+			const resolutions = stringMap(rootManifest.pkg.resolutions);
+			if (resolutions) manifest.resolutions = resolutions;
+		}
+		writeFileSync(join(dir, "package.json"), `${JSON.stringify(manifest)}\n`);
+
+		const npmrc = join(root, ".npmrc");
+		if (isRegularFile(npmrc) && statSync(npmrc).size <= 64 * 1024) {
+			const kept = readFileSync(npmrc, "utf-8")
+				.split(/\r?\n/)
+				.filter((line) => NPMRC_KEEP.test(line));
+			if (kept.length) {
+				writeFileSync(join(dir, ".npmrc"), `${kept.join("\n")}\n`, {
+					mode: 0o600,
+				});
+			}
+		}
+		return dir;
+	} catch {
+		try {
+			rmSync(dir, { recursive: true, force: true });
+		} catch {
+			/* no-op */
+		}
+		return null;
+	}
+}
+
+/**
+ * Run `<manager> audit --json` against an isolated copy of the project's
+ * dependency data. Returns the raw stdout, or null when no audit was run.
+ * A non-zero exit is the normal outcome when findings exist — the report is
+ * still on stdout, so it is read from the thrown error as well.
+ */
+export function runIsolatedAudit(root, manager, timeoutMs = 25_000) {
+	const dir = prepareAuditDir(root, manager);
+	if (!dir) return null;
+	try {
+		return execSync(`${manager} audit --json`, {
+			cwd: dir,
+			encoding: "utf-8",
+			stdio: ["ignore", "pipe", "ignore"],
+			timeout: timeoutMs,
+			maxBuffer: 64 * 1024 * 1024,
+			env: { ...process.env, YARN_IGNORE_PATH: "1" },
+		});
+	} catch (e) {
+		return typeof e?.stdout === "string" ? e.stdout : "";
+	} finally {
+		try {
+			rmSync(dir, { recursive: true, force: true });
+		} catch {
+			/* no-op */
+		}
+	}
+}
+
+/** Critical/high counts from `<manager> audit --json` output. 0/0 if unparsable. */
+export function parseAuditCounts(manager, stdout) {
+	try {
+		let counts;
+		if (manager === "yarn") {
+			// JSON lines; the summary is the last one.
+			const lines = String(stdout || "")
+				.split("\n")
+				.filter(Boolean);
+			counts = JSON.parse(lines[lines.length - 1] || "{}").data
+				?.vulnerabilities;
+		} else {
+			counts = JSON.parse(stdout || "{}").metadata?.vulnerabilities;
+		}
+		return {
+			critical: Number(counts?.critical) || 0,
+			high: Number(counts?.high) || 0,
+		};
+	} catch {
+		return { critical: 0, high: 0 };
+	}
 }

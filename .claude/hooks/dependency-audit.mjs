@@ -18,7 +18,6 @@ process.on("unhandledRejection", _badiFailSafe);
 // BADI_NO_DEP_AUDIT=1. (The other automatic network call is the CLI's update
 // check — lib/update-check.js, BADI_NO_UPDATE_NOTIFIER=1.)
 
-import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +27,9 @@ import {
 	incidentLine,
 	isoTimestamp,
 	logPath,
+	parseAuditCounts,
 	projectRoot,
+	runIsolatedAudit,
 	timestamp,
 	writeContextInjection,
 } from "./_util.mjs";
@@ -86,43 +87,16 @@ if (existsSync(cacheFile)) {
 	}
 }
 
-// Run the audit
-let critical = 0;
-let high = 0;
-try {
-	let auditOut;
-	if (manager === "npm") {
-		auditOut = execSync("npm audit --json", {
-			encoding: "utf-8",
-			cwd: root,
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-		const parsed = JSON.parse(auditOut || "{}");
-		critical = parsed.metadata?.vulnerabilities?.critical || 0;
-		high = parsed.metadata?.vulnerabilities?.high || 0;
-	} else if (manager === "yarn") {
-		auditOut = execSync("yarn audit --json", {
-			encoding: "utf-8",
-			cwd: root,
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-		const lines = auditOut.split("\n").filter(Boolean);
-		const last = JSON.parse(lines[lines.length - 1] || "{}");
-		critical = last.data?.vulnerabilities?.critical || 0;
-		high = last.data?.vulnerabilities?.high || 0;
-	} else if (manager === "pnpm") {
-		auditOut = execSync("pnpm audit --json", {
-			encoding: "utf-8",
-			cwd: root,
-			stdio: ["ignore", "pipe", "ignore"],
-		});
-		const parsed = JSON.parse(auditOut || "{}");
-		critical = parsed.metadata?.vulnerabilities?.critical || 0;
-		high = parsed.metadata?.vulnerabilities?.high || 0;
-	}
-} catch {
-	/* audit failed, leave the counts at 0 */
-}
+// Run the audit — never inside the project. The package manager gets an empty
+// temp directory holding only the lockfile and dependency-only manifests (see
+// runIsolatedAudit in _util.mjs), so nothing the repository carries (.yarnrc
+// yarn-path, .pnpmfile.cjs, a packageManager pin) is loaded or executed.
+// The exit code is ignored on purpose: audit tools exit non-zero whenever they
+// find something, and treating that as failure reported 0/0 every time.
+const { critical, high } = parseAuditCounts(
+	manager,
+	runIsolatedAudit(root, manager) ?? "",
+);
 
 // D1 hotfix: skip if the inject message is younger than 1 hour to avoid context noise
 const shouldInject = Date.now() - cachedInjectAt > 3600 * 1000;
@@ -165,11 +139,13 @@ if (critical > 0) {
 	if (shouldInject) {
 		writeContextInjection(
 			`[badi:dependency-audit] WARNING: ${critical} critical vulnerabilities detected. To fix: \`${manager} audit fix\``,
+			"SessionStart",
 		);
 	}
 } else if (high > 0 && shouldInject) {
 	writeContextInjection(
 		`[badi:dependency-audit] Info: ${high} high-priority vulnerabilities. Details: \`${manager} audit\``,
+		"SessionStart",
 	);
 }
 
