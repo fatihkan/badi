@@ -9,6 +9,7 @@
 // detects the project root. All hooks share this module.
 
 import { execFileSync, execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	appendFileSync,
 	copyFileSync,
@@ -18,13 +19,14 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 /**
  * Read JSON from stdin — Claude Code hook input.
@@ -653,4 +655,99 @@ export function parseAuditCounts(manager, stdout) {
 	} catch {
 		return { critical: 0, high: 0 };
 	}
+}
+
+// ─── Plan approvals ───
+//
+// An approved plan is injected into the agent's context labelled "approved",
+// so the approval has to be something a repository cannot grant itself. The
+// marker next to the plan (.claude/plans/<slug>.approved) is a file anyone
+// can commit. The record that counts lives in the user's config directory and
+// is bound to the plan's real path and its content: a plan that arrived with a
+// clone, or that changed after it was approved, is not approved here.
+
+export const PLAN_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+function planApprovalsFile() {
+	return join(configDir("badi"), "plan-approvals.json");
+}
+
+function readPlanApprovals() {
+	try {
+		const data = JSON.parse(readFileSync(planApprovalsFile(), "utf-8"));
+		return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+	} catch {
+		return {};
+	}
+}
+
+function writePlanApprovals(data) {
+	const file = planApprovalsFile();
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+}
+
+/** Identity of a plan file: its real path. null unless it is a regular file. */
+function planKey(mdPath) {
+	try {
+		if (!lstatSync(mdPath).isFile()) return null;
+		return realpathSync(mdPath);
+	} catch {
+		return null;
+	}
+}
+
+/** Same identity for a plan file that may already be gone (deny / reset). */
+function planKeyLoose(mdPath) {
+	const key = planKey(mdPath);
+	if (key) return key;
+	try {
+		return join(realpathSync(dirname(mdPath)), basename(mdPath));
+	} catch {
+		return resolve(mdPath);
+	}
+}
+
+function planDigest(file) {
+	return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+/**
+ * Local approval state of a plan file:
+ *   "valid"   approved on this machine and unchanged since
+ *   "stale"   approved on this machine, content changed afterwards
+ *   "missing" never approved here, or not a regular file
+ */
+export function planApprovalState(mdPath) {
+	const key = planKey(mdPath);
+	if (!key) return { state: "missing" };
+	const record = readPlanApprovals()[key];
+	if (!record || typeof record.sha256 !== "string") return { state: "missing" };
+	try {
+		return record.sha256 === planDigest(key)
+			? { state: "valid", approvedAt: record.approvedAt || null }
+			: { state: "stale" };
+	} catch {
+		return { state: "missing" };
+	}
+}
+
+/** Record the user's approval of the plan as it is right now. */
+export function recordPlanApproval(mdPath) {
+	const key = planKey(mdPath);
+	if (!key) return false;
+	const data = readPlanApprovals();
+	data[key] = { sha256: planDigest(key), approvedAt: isoTimestamp() };
+	writePlanApprovals(data);
+	return true;
+}
+
+/** Forget the approval (deny / reset). */
+export function removePlanApproval(mdPath) {
+	const data = readPlanApprovals();
+	const key = planKeyLoose(mdPath);
+	if (!(key in data)) return false;
+	delete data[key];
+	writePlanApprovals(data);
+	return true;
 }

@@ -31,7 +31,12 @@ process.on("unhandledRejection", _badiFailSafe);
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { projectRoot, writeContextInjection } from "./_util.mjs";
+import {
+	PLAN_SLUG_RE,
+	planApprovalState,
+	projectRoot,
+	writeContextInjection,
+} from "./_util.mjs";
 
 const OFF =
 	process.env.BADI_PLAN_INJECT_OFF === "1" ||
@@ -64,13 +69,20 @@ function listApprovedPlans(plansDir) {
 	for (const f of readdirSync(plansDir)) {
 		if (!f.endsWith(".approved")) continue;
 		const slug = f.replace(/\.approved$/, "");
+		// The slug ends up inside the injected wrapper; only the shape
+		// `badi plan` itself creates is accepted.
+		if (!PLAN_SLUG_RE.test(slug)) continue;
 		const md = join(plansDir, `${slug}.md`);
 		if (!existsSync(md)) continue;
-		let approvedAt = null;
-		try {
-			const raw = readFileSync(join(plansDir, f), "utf-8").trim();
-			approvedAt = raw.split("\n")[0] || null;
-		} catch {}
+		// The marker is only a hint: it is a file in the repository, so it can
+		// arrive with a clone. What counts is the approval recorded in the
+		// user's config directory for this exact plan content.
+		const approval = planApprovalState(md);
+		if (approval.state !== "valid") {
+			trace(`skip ${slug}: local approval ${approval.state}`);
+			continue;
+		}
+		const approvedAt = approval.approvedAt;
 		let mtimeMs = 0;
 		try {
 			mtimeMs = statSync(md).mtimeMs;
