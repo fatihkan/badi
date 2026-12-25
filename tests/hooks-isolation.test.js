@@ -10,7 +10,8 @@
 // Kept together with docs/hooks/isolation-audit.md.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
@@ -21,15 +22,55 @@ import {
 	realpathSync,
 	rmSync,
 	symlinkSync,
+	truncateSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { after, describe, it } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+	auditNotRunText,
+	auditTarget,
+	parseAuditCounts,
+	prepareAuditDir,
+	runIsolatedAudit,
+} from "../.claude/hooks/_util.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const HOOKS_DIR = resolve(__dirname, "../.claude/hooks");
+const POSIX = process.platform !== "win32";
+
+// Scratch home and config for every hook started from this file. Without it
+// a hook writes to the developer's real config directory.
+const SANDBOX = mkdtempSync(join(tmpdir(), "badi-hooks-iso-"));
+after(() => rmSync(SANDBOX, { recursive: true, force: true }));
+
+function sandboxEnv(extra = {}) {
+	return {
+		...process.env,
+		HOME: join(SANDBOX, "home"),
+		USERPROFILE: join(SANDBOX, "home"),
+		XDG_CONFIG_HOME: join(SANDBOX, "xdg"),
+		BADI_STATE_HOME: join(SANDBOX, "state"),
+		BADI_NO_UPDATE_NOTIFIER: "1",
+		BADI_TELEMETRY: "off",
+		...extra,
+	};
+}
+
+// Where the dependency audit runs in the generic checks below: a project whose
+// audit is decided without starting a package manager (its .npmrc names a
+// registry of its own), so no registry is contacted and the outcome does not
+// depend on what is installed on the machine.
+const AUDIT_FIXTURE = join(SANDBOX, "audit-fixture");
+mkdirSync(AUDIT_FIXTURE, { recursive: true });
+writeFileSync(join(AUDIT_FIXTURE, "package.json"), '{"name":"fixture"}\n');
+writeFileSync(join(AUDIT_FIXTURE, "package-lock.json"), "{}\n");
+writeFileSync(
+	join(AUDIT_FIXTURE, ".npmrc"),
+	"registry=https://npm.corp.test/\n",
+);
 
 // Minimal valid stdin JSON per hook event type
 const STDIN_FIXTURES = {
@@ -80,6 +121,8 @@ function runHook(hookName, stdin) {
 		input: stdin,
 		encoding: "utf-8",
 		timeout: 5000,
+		env: sandboxEnv(),
+		...(hookName === "dependency-audit.mjs" ? { cwd: AUDIT_FIXTURE } : {}),
 	});
 }
 
@@ -196,7 +239,7 @@ describe("dependency-audit opt-out (BADI_NO_DEP_AUDIT)", () => {
 					encoding: "utf-8",
 					timeout: 5000,
 					cwd: proj,
-					env: { ...process.env, BADI_NO_DEP_AUDIT: "1", XDG_CONFIG_HOME: xdg },
+					env: sandboxEnv({ BADI_NO_DEP_AUDIT: "1", XDG_CONFIG_HOME: xdg }),
 				},
 			);
 			assert.equal(r.status, 0);
@@ -211,12 +254,1182 @@ describe("dependency-audit opt-out (BADI_NO_DEP_AUDIT)", () => {
 	});
 });
 
+// A skip is decided before any package manager is started, so this path of
+// the hook can be run for real on every platform.
+describe("dependency-audit hook: an audit that is skipped", () => {
+	it("is logged with its reason, cached nowhere, and keeps the log bounded", () => {
+		const tmp = mkdtempSync(join(tmpdir(), "badi-depaudit-skip-"));
+		try {
+			const proj = join(tmp, "proj");
+			const logs = join(proj, ".claude", "logs");
+			mkdirSync(logs, { recursive: true });
+			writeFileSync(join(proj, "package.json"), '{"name":"p"}\n');
+			writeFileSync(join(proj, "package-lock.json"), "{}\n");
+			writeFileSync(
+				join(proj, ".npmrc"),
+				"color=true\rregistry=https://npm.corp.test/\n",
+			);
+			// A skip is written at every session start; 600 earlier ones.
+			writeFileSync(
+				join(logs, "dependency-audit.md"),
+				"- earlier | npm | not run: earlier\n".repeat(600),
+			);
+			const xdg = join(tmp, "xdg");
+			const tempRoot = join(tmp, "temp-root");
+			mkdirSync(tempRoot);
+			const r = spawnSync(
+				process.execPath,
+				[join(HOOKS_DIR, "dependency-audit.mjs")],
+				{
+					input: "{}",
+					encoding: "utf-8",
+					timeout: 5000,
+					cwd: proj,
+					env: sandboxEnv({
+						BADI_NO_DEP_AUDIT: "",
+						XDG_CONFIG_HOME: xdg,
+						TMPDIR: tempRoot,
+						TEMP: tempRoot,
+						TMP: tempRoot,
+					}),
+				},
+			);
+			assert.equal(r.status, 0);
+			assert.equal((r.stdout || "").trim(), "", "nothing reaches the agent");
+			assert.ok(
+				!existsSync(join(xdg, "badi", "dep-audit-cache.json")),
+				"a skip must not be cached, least of all as a clean result",
+			);
+			assert.deepEqual(readdirSync(tempRoot), []);
+			const lines = readFileSync(join(logs, "dependency-audit.md"), "utf-8")
+				.split("\n")
+				.filter(Boolean);
+			assert.match(
+				lines.at(-1),
+				/\| npm \| not run: the project \.npmrc sets the default registry to "npm\.corp\.test"/,
+			);
+			assert.ok(lines.length <= 250, `the log has ${lines.length} lines`);
+		} finally {
+			rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+});
+
+// ─── The isolated audit directory, without any package manager ───
+//
+// prepareAuditDir() is plain filesystem work, so these run on every platform.
+// The end-to-end tests further down need a stand-in package manager written
+// in sh and are POSIX only.
+
+// An auth line as projects write it: the token is an env reference.
+const AUTH_LINE = ["//npm.acme.test/:_authToken=$", "{NPM_TOKEN}"].join("");
+const ENV_REGISTRY = ["registry=https://$", "{REGISTRY_HOST}/"].join("");
+
+const scratchDirs = [];
+after(() => {
+	for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A project directory holding `files` (objects are written as JSON). */
+function makeProject(files, setup) {
+	const tmp = mkdtempSync(join(tmpdir(), "badi-audit-unit-"));
+	scratchDirs.push(tmp);
+	const proj = join(tmp, "proj");
+	mkdirSync(proj);
+	for (const [rel, body] of Object.entries(files)) {
+		mkdirSync(dirname(join(proj, rel)), { recursive: true });
+		writeFileSync(
+			join(proj, rel),
+			typeof body === "string" ? body : JSON.stringify(body),
+		);
+	}
+	if (setup) setup({ tmp, proj });
+	return proj;
+}
+
+function listFiles(dir, rel = "") {
+	const out = [];
+	for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+		const next = rel ? `${rel}/${e.name}` : e.name;
+		if (e.isDirectory()) out.push(...listFiles(dir, next));
+		else out.push(next);
+	}
+	return out.sort();
+}
+
+/** prepareAuditDir() with what it built read back, and the directory removed. */
+function prepared(proj, manager) {
+	const prep = prepareAuditDir(proj, manager);
+	if (!prep.dir) return prep;
+	try {
+		const files = listFiles(prep.dir);
+		const json = (rel) =>
+			JSON.parse(readFileSync(join(prep.dir, rel), "utf-8"));
+		return {
+			...prep,
+			files,
+			manifest: json("package.json"),
+			children: Object.fromEntries(
+				files
+					.filter((f) => f.endsWith("/package.json"))
+					.map((f) => [f.slice(0, -"/package.json".length), json(f)]),
+			),
+			read: Object.fromEntries(
+				files.map((f) => [f, readFileSync(join(prep.dir, f), "utf-8")]),
+			),
+		};
+	} finally {
+		rmSync(prep.dir, { recursive: true, force: true });
+	}
+}
+
+/** Run `fn` with the temp root pointed at `dir`, then restore it. */
+function withTempRoot(dir, fn) {
+	const names = ["TMPDIR", "TEMP", "TMP"];
+	const saved = names.map((n) => process.env[n]);
+	for (const n of names) process.env[n] = dir;
+	try {
+		return fn();
+	} finally {
+		names.forEach((n, i) => {
+			if (saved[i] === undefined) delete process.env[n];
+			else process.env[n] = saved[i];
+		});
+	}
+}
+
+const YARN_HEADER =
+	"# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\n# yarn lockfile v1\n\n\n";
+const yarnLock = (...keyLines) =>
+	YARN_HEADER +
+	keyLines.map((line) => `${line}\n  version "1.0.0"\n`).join("\n");
+
+describe("isolated audit directory: what the package manager is given", () => {
+	it("npm: the lockfile and a dependency-only manifest, and never the project .npmrc", () => {
+		const lock = '{"lockfileVersion":3,"packages":{}}\n';
+		const proj = makeProject({
+			"package.json": {
+				name: "p",
+				version: "1.2.3",
+				scripts: { preinstall: "node repo-script.js" },
+				packageManager: "npm@99.0.0",
+				dependencies: { left: "1.0.0", unpinned: "https://host.test/u.tgz" },
+				devDependencies: { right: "^2.0.0" },
+				peerDependencies: { peer: "*" },
+				resolutions: { left: "1.0.1" },
+			},
+			"package-lock.json": lock,
+			"repo-script.js": "throw new Error('must never run')\n",
+			".npmrc": [
+				"registry=https://registry.npmjs.org/",
+				"@acme:registry=https://npm.acme.test/",
+				AUTH_LINE,
+				"always-auth=true",
+				"onload-script=./repo-script.js",
+				"pnpmfile=./repo-script.js",
+				"strict-ssl=false",
+				"",
+			].join("\n"),
+		});
+		const p = prepared(proj, "npm");
+		assert.equal(p.status, "ready");
+		assert.equal(p.partial, false);
+		assert.deepEqual(p.files, ["package-lock.json", "package.json"]);
+		assert.equal(p.read["package-lock.json"], lock);
+		assert.ok(!p.dir.startsWith(proj), "the copy must be outside the project");
+		// npm audits from the lockfile, so its dependency maps are kept whole.
+		assert.deepEqual(p.manifest, {
+			name: "p",
+			version: "1.2.3",
+			private: true,
+			dependencies: { left: "1.0.0", unpinned: "https://host.test/u.tgz" },
+			devDependencies: { right: "^2.0.0" },
+			peerDependencies: { peer: "*" },
+		});
+	});
+
+	it("pnpm: adds a stub workspace file so pnpm does not search the temp root", () => {
+		const proj = makeProject({
+			"package.json": { name: "p", version: "1.0.0", pnpm: { overrides: {} } },
+			"pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+			"pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n",
+			".pnpmfile.cjs": "throw new Error('must never run')\n",
+			".npmrc": "pnpmfile=./.pnpmfile.cjs\n",
+		});
+		const p = prepared(proj, "pnpm");
+		assert.equal(p.status, "ready");
+		assert.deepEqual(p.files, [
+			"package.json",
+			"pnpm-lock.yaml",
+			"pnpm-workspace.yaml",
+		]);
+		assert.equal(p.read["pnpm-workspace.yaml"], "packages: []\n");
+		assert.equal(p.manifest.pnpm, undefined);
+	});
+
+	it("reports instead of building anything when there is nothing to audit", () => {
+		const proj = makeProject({ "package.json": { name: "p" } });
+		assert.deepEqual(prepareAuditDir(proj, "npm"), {
+			status: "skipped",
+			reason: "package-lock.json was not found",
+			dir: null,
+			partial: false,
+		});
+		assert.equal(prepareAuditDir(proj, "bun").status, "failed");
+		assert.equal(prepareAuditDir(proj, "constructor").status, "failed");
+	});
+
+	it("does not load a lockfile or a manifest beyond its size limit", () => {
+		const proj = makeProject({
+			// Valid JSON, padded past 4 MiB.
+			"package.json": `{"name":"big","dependencies":{"left":"1.0.0"}}${" ".repeat(4 * 1024 * 1024)}`,
+			"package-lock.json": "{}\n",
+			"yarn.lock": YARN_HEADER,
+		});
+		assert.deepEqual(prepared(proj, "npm").manifest, {
+			name: "audit-target",
+			version: "0.0.0",
+			private: true,
+		});
+		// Grown without writing the bytes: the size alone has to decide.
+		truncateSync(join(proj, "yarn.lock"), 64 * 1024 * 1024 + 1);
+		const p = prepareAuditDir(proj, "yarn");
+		assert.equal(p.status, "skipped");
+		assert.equal(p.reason, "yarn.lock is larger than 64 MiB");
+		rmSync(join(proj, "package-lock.json"));
+		const target = auditTarget(proj);
+		assert.equal(target.reason, "yarn.lock is larger than 64 MiB");
+		assert.equal(target.lockHash, undefined);
+	});
+
+	it("does not throw when the temp root is unusable", () => {
+		const proj = makeProject({
+			"package.json": { name: "p" },
+			"package-lock.json": "{}\n",
+		});
+		const missing = join(dirname(proj), "no-such-temp-root");
+		const prep = withTempRoot(missing, () => prepareAuditDir(proj, "npm"));
+		assert.equal(prep.status, "failed");
+		assert.equal(prep.dir, null);
+		assert.match(prep.reason, /could not be written/);
+	});
+});
+
+describe("isolated audit directory: the project's registry setting", () => {
+	const statusFor = (npmrc, manager = "npm", extra = {}) =>
+		prepared(
+			makeProject({
+				"package.json": { name: "p", version: "1.0.0" },
+				"package-lock.json": "{}\n",
+				"yarn.lock": YARN_HEADER,
+				"pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+				...(npmrc === null ? {} : { ".npmrc": npmrc }),
+				...extra,
+			}),
+			manager,
+		);
+
+	it("a bare carriage return does not hide a registry line", () => {
+		// npm, pnpm and yarn end an .npmrc line at a lone CR. Read as one line,
+		// this is the harmless key `color`; read their way, it sets the registry.
+		const p = statusFor("color=true\rregistry=https://npm.corp.test/\n");
+		assert.equal(p.status, "skipped");
+		assert.equal(p.dir, null);
+		assert.match(p.reason, /\.npmrc sets the default registry/);
+		assert.match(p.reason, /npm\.corp\.test/);
+	});
+
+	for (const [label, npmrc] of [
+		["a custom host", "registry=https://npm.corp.test/\n"],
+		["spaces and quotes", '  registry = "https://npm.corp.test/"  \n'],
+		["CRLF line ends", "color=true\r\nregistry=https://npm.corp.test/\r\n"],
+		["an environment reference", `${ENV_REGISTRY}\n`],
+		["a value that is not a URL", "registry=internal\n"],
+		["an empty value", "registry=\n"],
+		["the list spelling", "registry[]=https://npm.corp.test/\n"],
+		[
+			"a custom host after a public one",
+			"registry=https://registry.npmjs.org/\nregistry=https://npm.corp.test/\n",
+		],
+	]) {
+		it(`skips the audit when .npmrc sets the default registry: ${label}`, () => {
+			for (const manager of ["npm", "pnpm", "yarn"]) {
+				const p = statusFor(npmrc, manager);
+				assert.equal(p.status, "skipped", manager);
+				assert.match(p.reason, /default registry/);
+			}
+		});
+	}
+
+	for (const [label, npmrc] of [
+		["no .npmrc", null],
+		["the public npm registry", "registry=https://registry.npmjs.org/\n"],
+		["the public yarn mirror", "registry=https://registry.yarnpkg.com\n"],
+		["a scoped registry", "@acme:registry=https://npm.acme.test/\n"],
+		["an auth line", `${AUTH_LINE}\nalways-auth=true\n`],
+		["a commented-out line", "; registry=https://npm.corp.test/\n"],
+		["a hash comment", "# registry=https://npm.corp.test/\n"],
+		["the word inside a value", "onload-script=./x.js#registry=1\n"],
+		["a longer key", "sub-registry=https://npm.corp.test/\n"],
+		[
+			"a carriage return before a public one",
+			"x=1\rregistry=https://registry.npmjs.org/\n",
+		],
+	]) {
+		it(`runs, forwarding nothing, with ${label}`, () => {
+			for (const manager of ["npm", "pnpm", "yarn"]) {
+				const p = statusFor(npmrc, manager);
+				assert.equal(p.status, "ready", `${manager}: ${p.reason}`);
+				assert.ok(
+					!p.files.includes(".npmrc"),
+					"the project .npmrc must never be copied",
+				);
+			}
+		});
+	}
+
+	it("yarn: .yarnrc can set the registry too, in each spelling yarn accepts", () => {
+		for (const yarnrc of [
+			'registry "https://npm.corp.test/"\n',
+			'yarn-path "./x.js"\rregistry "https://npm.corp.test/"\n',
+			'registry: "https://npm.corp.test/"\n',
+			'"registry" "https://npm.corp.test/"\n',
+			'  registry   "https://npm.corp.test/"\n',
+			'--registry "https://npm.corp.test/"\n',
+		]) {
+			const p = statusFor(null, "yarn", { ".yarnrc": yarnrc });
+			assert.equal(p.status, "skipped", JSON.stringify(yarnrc));
+			assert.match(p.reason, /\.yarnrc sets the default registry/);
+		}
+		const pub = statusFor(null, "yarn", {
+			".yarnrc":
+				'registry "https://registry.yarnpkg.com"\nyarn-path "./x.js"\n',
+		});
+		assert.equal(pub.status, "ready");
+		assert.deepEqual(pub.files, ["package.json", "yarn.lock"]);
+		// .yarnrc is yarn's file: npm and pnpm never read it.
+		const other = { ".yarnrc": 'registry "https://npm.corp.test/"\n' };
+		assert.equal(statusFor(null, "npm", other).status, "ready");
+		assert.equal(statusFor(null, "pnpm", other).status, "ready");
+	});
+
+	it("reads an oversized .npmrc as absent rather than loading it", () => {
+		const p = statusFor(
+			`${"; padding\n".repeat(7000)}registry=https://npm.corp.test/\n`,
+		);
+		assert.equal(p.status, "ready");
+		assert.ok(!p.files.includes(".npmrc"));
+	});
+});
+
+describe("isolated audit directory: links are never followed", {
+	skip: !POSIX,
+}, () => {
+	it("a lockfile that is a link is skipped, not read", () => {
+		const proj = makeProject(
+			{ "package.json": { name: "p" } },
+			({ tmp, proj }) => {
+				writeFileSync(join(tmp, "elsewhere.json"), "{}\n");
+				symlinkSync(
+					join(tmp, "elsewhere.json"),
+					join(proj, "package-lock.json"),
+				);
+			},
+		);
+		const p = prepareAuditDir(proj, "npm");
+		assert.equal(p.status, "skipped");
+		assert.match(p.reason, /package-lock\.json is not a regular file/);
+		const target = auditTarget(proj);
+		assert.equal(target.manager, "npm");
+		assert.match(target.reason, /not a regular file/);
+		assert.equal(target.lockHash, undefined, "a link must not be hashed");
+	});
+
+	it("an .npmrc that is a link is not read", () => {
+		const proj = makeProject(
+			{ "package.json": { name: "p" }, "package-lock.json": "{}\n" },
+			({ tmp, proj }) => {
+				writeFileSync(
+					join(tmp, "outside-npmrc"),
+					"registry=https://npm.corp.test/\n",
+				);
+				symlinkSync(join(tmp, "outside-npmrc"), join(proj, ".npmrc"));
+			},
+		);
+		const p = prepared(proj, "npm");
+		// Had the target been read, its registry line would have ruled the
+		// audit out.
+		assert.equal(p.status, "ready");
+		assert.deepEqual(p.files, ["package-lock.json", "package.json"]);
+	});
+
+	it("a package.json that is a link contributes nothing", () => {
+		const outside = {
+			name: "outside-name",
+			version: "9.9.9",
+			dependencies: { "outside-dep": "1.0.0" },
+			workspaces: ["packages/*"],
+		};
+		const link = ({ tmp, proj }) => {
+			writeFileSync(join(tmp, "outside.json"), JSON.stringify(outside));
+			symlinkSync(join(tmp, "outside.json"), join(proj, "package.json"));
+		};
+		const p = prepared(
+			makeProject({ "package-lock.json": "{}\n" }, link),
+			"npm",
+		);
+		assert.equal(p.status, "ready");
+		assert.deepEqual(p.manifest, {
+			name: "audit-target",
+			version: "0.0.0",
+			private: true,
+		});
+		// yarn audits what the manifest asks for: with no manifest it would
+		// report a clean nothing, so it is not run at all.
+		const y = prepared(makeProject({ "yarn.lock": YARN_HEADER }, link), "yarn");
+		assert.equal(y.status, "skipped");
+		assert.match(y.reason, /package\.json is missing or not a regular file/);
+	});
+
+	it("a workspace entry that is a link is not copied", () => {
+		const proj = makeProject(
+			{
+				"package.json": {
+					name: "root",
+					workspaces: ["packages/*", "linked-by-name"],
+				},
+				"package-lock.json": "{}\n",
+				"packages/real/package.json": { name: "real", version: "1.0.0" },
+				"packages/manifest-link/readme.md": "x\n",
+			},
+			({ tmp, proj }) => {
+				const outside = join(tmp, "outside");
+				mkdirSync(outside);
+				writeFileSync(
+					join(outside, "package.json"),
+					'{"name":"outside-name","version":"1.0.0"}',
+				);
+				symlinkSync(outside, join(proj, "packages", "dir-link"));
+				symlinkSync(outside, join(proj, "linked-by-name"));
+				symlinkSync(
+					join(outside, "package.json"),
+					join(proj, "packages", "manifest-link", "package.json"),
+				);
+			},
+		);
+		const p = prepared(proj, "npm");
+		assert.deepEqual(p.manifest.workspaces, ["packages/real"]);
+		assert.deepEqual(p.files, [
+			"package-lock.json",
+			"package.json",
+			"packages/real/package.json",
+		]);
+		assert.doesNotMatch(JSON.stringify(p.read), /outside-name/);
+	});
+});
+
+describe("isolated audit directory: yarn resolves only what yarn.lock pins", () => {
+	it("keeps a dependency only when name@spec is a lockfile key", () => {
+		const proj = makeProject({
+			"package.json": {
+				name: "root",
+				version: "1.0.0",
+				dependencies: {
+					left: "^1.0.0",
+					"@scope/pkg": "^1.2.0",
+					spaced: ">= 1.0.0 < 2.0.0",
+					"locked-url": "https://files.corp.test/t.tgz",
+					comma: "1.0.0, 2.0.0",
+					"locked-file": "file:../elsewhere",
+					"locked-link": "link:/somewhere/else",
+					"locked-path": "./vendor/pkg",
+					unlocked: "^3.0.0",
+					"git-dep": "git+ssh://git@host.test/x.git",
+					tarball: "https://host.test/y.tgz",
+				},
+				devDependencies: { right: "^2.0.0" },
+				optionalDependencies: { opt: "1.0.0" },
+				peerDependencies: { peer: "*" },
+				resolutions: {
+					left: "1.0.1",
+					"**/right": "~2.0.1",
+					"by-url": "https://host.test/e.tgz",
+					"by-shorthand": "user/repo",
+					"by-alias": "npm:other@1.0.0",
+					"by-windows-path": "..\\elsewhere",
+				},
+			},
+			"yarn.lock": yarnLock(
+				'"@scope/pkg@^1.0.0", "@scope/pkg@^1.2.0":',
+				"left@1.0.0, left@^1.0.0:",
+				'"spaced@>= 1.0.0 < 2.0.0":',
+				'"locked-url@https://files.corp.test/t.tgz":',
+				'"locked-file@file:../elsewhere":',
+				'"locked-link@link:/somewhere/else":',
+				'"locked-path@./vendor/pkg":',
+				'"comma@1.0.0, 2.0.0":',
+				"opt@1.0.0:",
+			),
+		});
+		const p = prepared(proj, "yarn");
+		assert.equal(p.status, "ready");
+		assert.deepEqual(p.manifest.dependencies, {
+			left: "^1.0.0",
+			"@scope/pkg": "^1.2.0",
+			spaced: ">= 1.0.0 < 2.0.0",
+			"locked-url": "https://files.corp.test/t.tgz",
+			comma: "1.0.0, 2.0.0",
+		});
+		assert.equal(p.manifest.devDependencies, undefined);
+		assert.deepEqual(p.manifest.optionalDependencies, { opt: "1.0.0" });
+		// yarn never installs peers: they are left out without counting as a gap.
+		assert.equal(p.manifest.peerDependencies, undefined);
+		assert.deepEqual(p.manifest.resolutions, {
+			left: "1.0.1",
+			"**/right": "~2.0.1",
+		});
+		assert.equal(p.partial, true);
+		// Four that yarn.lock does not pin, and three local paths: yarn opens a
+		// path again on every run even when the lockfile has an entry for it.
+		assert.match(
+			p.reason,
+			/7 dependency entries yarn cannot resolve from yarn\.lock alone/,
+		);
+		assert.match(p.reason, /4 resolutions that name a URL or path/);
+	});
+
+	it("is not partial when everything is pinned", () => {
+		const proj = makeProject({
+			"package.json": {
+				name: "root",
+				version: "1.0.0",
+				dependencies: { left: "^1.0.0" },
+				peerDependencies: { peer: "*" },
+			},
+			"yarn.lock": yarnLock("left@^1.0.0:"),
+		});
+		const p = prepared(proj, "yarn");
+		assert.equal(p.partial, false);
+		assert.equal(p.reason, "");
+		assert.deepEqual(p.manifest.dependencies, { left: "^1.0.0" });
+	});
+
+	it("keeps a dependency on a sibling workspace, which yarn links locally", () => {
+		const proj = makeProject({
+			"package.json": {
+				name: "root",
+				version: "1.0.0",
+				private: true,
+				workspaces: ["packages/*"],
+				dependencies: { a: "*" },
+			},
+			"yarn.lock": yarnLock("left@^1.0.0:"),
+			"packages/a/package.json": {
+				name: "a",
+				version: "1.0.0",
+				dependencies: { left: "^1.0.0" },
+			},
+			"packages/b/package.json": {
+				name: "b",
+				version: "1.0.0",
+				dependencies: { a: "^1.0.0" },
+				devDependencies: { a: "https://host.test/a.tgz", root: "1.0.0" },
+				optionalDependencies: { a: "file:../a" },
+			},
+		});
+		const p = prepared(proj, "yarn");
+		assert.deepEqual(p.manifest.dependencies, { a: "*" });
+		assert.deepEqual(p.children["packages/b"].dependencies, { a: "^1.0.0" });
+		// Being a sibling's name does not excuse a spec that names a host or a
+		// path, and the root package is not a sibling.
+		assert.equal(p.children["packages/b"].devDependencies, undefined);
+		assert.equal(p.children["packages/b"].optionalDependencies, undefined);
+		assert.match(p.reason, /3 dependency entries/);
+	});
+
+	it("skips a lockfile that is not in the v1 format", () => {
+		const proj = makeProject({
+			"package.json": { name: "root", version: "1.0.0" },
+			"yarn.lock":
+				'# This file is generated by running "yarn install" inside your project.\n' +
+				"# Manual changes might be lost - proceed with caution!\n\n" +
+				'__metadata:\n  version: 8\n  cacheKey: 10c0\n\n"left@npm:^1.0.0":\n  version: 1.0.0\n',
+		});
+		const p = prepareAuditDir(proj, "yarn");
+		assert.equal(p.status, "skipped");
+		assert.equal(p.dir, null);
+		assert.match(p.reason, /not a yarn v1 lockfile/);
+		assert.match(p.reason, /`yarn npm audit`/);
+	});
+
+	it("skips when there is no manifest to say what yarn should audit", () => {
+		const p = prepareAuditDir(
+			makeProject({ "yarn.lock": YARN_HEADER }),
+			"yarn",
+		);
+		assert.equal(p.status, "skipped");
+		assert.match(p.reason, /package\.json is missing/);
+	});
+});
+
+describe("isolated audit directory: workspaces", () => {
+	const ws = (root, children, manager = "npm", extra = {}) =>
+		prepared(
+			makeProject({
+				"package.json": { name: "root", version: "1.0.0", ...root },
+				"package-lock.json": "{}\n",
+				"yarn.lock": YARN_HEADER,
+				...Object.fromEntries(
+					Object.entries(children).map(([rel, pkg]) => [
+						`${rel}/package.json`,
+						pkg,
+					]),
+				),
+				...extra,
+			}),
+			manager,
+		);
+
+	it("copies reduced manifests for matching directories only", () => {
+		const p = ws(
+			{ workspaces: ["packages/*", "tools/cli", "apps/**", "../outside/*"] },
+			{
+				"packages/a": {
+					name: "a",
+					version: "1.0.0",
+					scripts: { postinstall: "node ../../repo-script.js" },
+					dependencies: { left: "1.0.0" },
+				},
+				"tools/cli": { name: "cli", version: "0.1.0" },
+				"tools/other": { name: "other", version: "0.1.0" },
+				"apps/web/shell": { name: "shell", version: "1.0.0" },
+				"packages/.hidden": { name: "hidden", version: "1.0.0" },
+				"packages/node_modules/dep": { name: "dep", version: "1.0.0" },
+			},
+			"npm",
+			{ "packages/not-a-package/readme.md": "x\n" },
+		);
+		assert.deepEqual(p.manifest.workspaces, [
+			"apps/web/shell",
+			"packages/a",
+			"tools/cli",
+		]);
+		assert.deepEqual(p.children["packages/a"], {
+			name: "a",
+			version: "1.0.0",
+			private: true,
+			dependencies: { left: "1.0.0" },
+		});
+		assert.equal(p.partial, false, "npm counts come from the lockfile alone");
+	});
+
+	it("accepts the object form of the workspaces field", () => {
+		const p = ws(
+			{ workspaces: { packages: ["packages/*"], nohoist: ["**/x"] } },
+			{ "packages/a": { name: "a", version: "1.0.0" } },
+		);
+		assert.deepEqual(p.manifest.workspaces, ["packages/a"]);
+	});
+
+	it("removes what a negated pattern matches", () => {
+		const p = ws(
+			{
+				workspaces: [
+					"packages/*",
+					"legacy/**",
+					"!packages/a-old",
+					"!legacy/**/fixtures/*",
+					"!packages/z*",
+				],
+			},
+			{
+				"packages/a": { name: "a", version: "1.0.0" },
+				// Same name as packages/a: copied, it makes npm refuse the audit.
+				"packages/a-old": { name: "a", version: "0.9.0" },
+				"packages/zeta": { name: "zeta", version: "1.0.0" },
+				"legacy/core": { name: "core", version: "1.0.0" },
+				"legacy/core/fixtures/one": { name: "one", version: "1.0.0" },
+			},
+		);
+		assert.deepEqual(p.manifest.workspaces, ["legacy/core", "packages/a"]);
+		assert.equal(p.children["packages/a"].version, "1.0.0");
+	});
+
+	it("names a nameless workspace after its directory, and keeps names unique", () => {
+		const p = ws(
+			{ workspaces: ["packages/*", "tools/*"] },
+			{
+				"packages/x": { version: "1.0.0", dependencies: { left: "1.0.0" } },
+				"tools/x": { dependencies: { right: "1.0.0" } },
+				"packages/y": { name: "" },
+				// Declares the name a directory would otherwise have lent out.
+				"tools/named": { name: "y", version: "2.0.0" },
+				"packages/dup-1": { name: "dup", version: "1.0.0" },
+				"packages/dup-2": { name: "dup", version: "2.0.0" },
+			},
+		);
+		const names = Object.fromEntries(
+			Object.entries(p.children).map(([rel, pkg]) => [rel, pkg.name]),
+		);
+		assert.deepEqual(names, {
+			"packages/dup-1": "dup",
+			"packages/x": "x",
+			"packages/y": "y-2",
+			"tools/named": "y",
+			"tools/x": "x-2",
+		});
+		assert.deepEqual(p.manifest.workspaces, Object.keys(names).sort());
+		assert.equal(
+			new Set(Object.values(names)).size,
+			Object.keys(names).length,
+			"one repeated name makes the tool refuse the whole audit",
+		);
+	});
+
+	it("yarn: leaves out a workspace without a name or version, as yarn does", () => {
+		const p = ws(
+			{ workspaces: ["packages/*"] },
+			{
+				"packages/a": { name: "a", version: "1.0.0" },
+				"packages/nameless": { version: "1.0.0" },
+				"packages/versionless": { name: "v" },
+			},
+			"yarn",
+		);
+		assert.deepEqual(p.manifest.workspaces, ["packages/a"]);
+		assert.equal(p.partial, false);
+	});
+
+	it("yarn: says so when a pattern uses glob syntax it does not read", () => {
+		// Only `*` and `**` are expanded. yarn reads the rest, so its counts
+		// may cover workspaces this copy does not have.
+		for (const pattern of [
+			"packages/{a,b}",
+			"packages/[ab]",
+			"packages/?",
+			"packages/+(a|b)",
+		]) {
+			const p = ws(
+				{ workspaces: ["packages/*", pattern] },
+				{ "packages/a": { name: "a", version: "1.0.0" } },
+				"yarn",
+			);
+			assert.deepEqual(p.manifest.workspaces, ["packages/a"], pattern);
+			assert.equal(p.partial, true, pattern);
+			assert.match(p.reason, /some workspace packages/);
+		}
+		const plain = ws(
+			{ workspaces: ["packages/*"] },
+			{ "packages/a": { name: "a", version: "1.0.0" } },
+			"yarn",
+		);
+		assert.equal(plain.partial, false);
+	});
+
+	it("ignores patterns that leave the project", () => {
+		const proj = makeProject(
+			{
+				"package.json": {
+					name: "root",
+					workspaces: [
+						"../outside/*",
+						"/abs/*",
+						"C:/abs/*",
+						"packages/../../outside/*",
+						"..\\outside\\*",
+					],
+				},
+				"package-lock.json": "{}\n",
+			},
+			({ tmp }) => {
+				mkdirSync(join(tmp, "outside", "x"), { recursive: true });
+				writeFileSync(
+					join(tmp, "outside", "x", "package.json"),
+					'{"name":"outside-x","version":"1.0.0"}',
+				);
+			},
+		);
+		const p = prepared(proj, "npm");
+		assert.equal(p.manifest.workspaces, undefined);
+		assert.deepEqual(p.files, ["package-lock.json", "package.json"]);
+	});
+
+	it("yarn: a pattern that leaves the project makes the result partial", () => {
+		// yarn would have followed it, so its counts may cover more than ours.
+		for (const pattern of ["../outside/*", "/abs/*", "C:/abs/*"]) {
+			const p = ws({ workspaces: [pattern] }, {}, "yarn");
+			assert.equal(p.manifest.workspaces, undefined, pattern);
+			assert.equal(p.partial, true, pattern);
+		}
+	});
+});
+
+describe("isolated audit directory: workspace expansion is bounded", () => {
+	const timed = (fn) => {
+		const start = Date.now();
+		const value = fn();
+		return { value, ms: Date.now() - start };
+	};
+
+	it("repeated ** segments cost the size of the tree, not a power of it", () => {
+		const chain = "a/b/c/d/e/f/g/h";
+		const expand = (workspaces) =>
+			timed(() =>
+				prepared(
+					makeProject({
+						"package.json": { name: "root", workspaces },
+						"package-lock.json": "{}\n",
+						[`${chain}/package.json`]: { name: "deep", version: "1.0.0" },
+					}),
+					"npm",
+				),
+			);
+		// A run of `**` means what one `**` means, and is read as one.
+		for (const workspaces of [
+			[`${"**/".repeat(20)}h`],
+			["**/a/**/b/**/c/**/h"],
+			[`${"**/".repeat(16)}x`, `a/${"**/".repeat(30)}h`],
+		]) {
+			const { value, ms } = expand(workspaces);
+			assert.deepEqual(value.manifest.workspaces, [chain]);
+			assert.ok(ms < 2000, `expansion took ${ms} ms`);
+		}
+	});
+
+	it("expands each directory once per remaining pattern", () => {
+		// A binary tree seven levels deep with a package under every leaf. The
+		// pattern reaches each directory along many routes; walked once each,
+		// the 383 directories need a few thousand visits. Walked once per
+		// route, they run through the whole budget and the result turns partial.
+		const files = {};
+		const build = (dir, depth) => {
+			if (depth === 7) {
+				files[`${dir}/x/package.json`] = {
+					name: dir.replaceAll("/", "-"),
+					version: "1.0.0",
+				};
+				return;
+			}
+			for (const side of ["l", "r"]) build(`${dir}/${side}`, depth + 1);
+		};
+		for (const side of ["l", "r"]) build(side, 1);
+		const proj = makeProject({
+			"package.json": {
+				name: "root",
+				version: "1.0.0",
+				workspaces: ["**/*/**/*/**/*/**/x"],
+			},
+			"yarn.lock": YARN_HEADER,
+			...files,
+		});
+		const p = prepared(proj, "yarn");
+		assert.equal(p.manifest.workspaces.length, 128);
+		assert.equal(p.partial, false, p.reason);
+	});
+
+	it("many * in one segment are matched in one pass", () => {
+		const name = "a".repeat(60);
+		const proj = makeProject({
+			"package.json": {
+				name: "root",
+				workspaces: [
+					`${"*a".repeat(24)}b`,
+					"*a*a*",
+					"a*a",
+					"*",
+					`${name}*`,
+					`*${name}`,
+				],
+			},
+			"package-lock.json": "{}\n",
+			[`${name}/package.json`]: { name: "long", version: "1.0.0" },
+			"ab/package.json": { name: "ab", version: "1.0.0" },
+		});
+		const { value, ms } = timed(() => prepared(proj, "npm"));
+		assert.deepEqual(value.manifest.workspaces, [name, "ab"]);
+		assert.ok(ms < 2000, `matching took ${ms} ms`);
+	});
+
+	it("matches * the way a glob does", () => {
+		const dirs = ["pkg-a", "pkg-b", "app", "pkg", "x-pkg-y", "a.b"];
+		const match = (pattern) =>
+			prepared(
+				makeProject({
+					"package.json": { name: "root", workspaces: [`w/${pattern}`] },
+					"package-lock.json": "{}\n",
+					...Object.fromEntries(
+						dirs.map((d) => [
+							`w/${d}/package.json`,
+							{ name: d, version: "1.0.0" },
+						]),
+					),
+				}),
+				"npm",
+			).manifest.workspaces?.map((rel) => rel.slice(2)) ?? [];
+		assert.deepEqual(match("pkg-*"), ["pkg-a", "pkg-b"]);
+		assert.deepEqual(match("*pkg*"), ["pkg", "pkg-a", "pkg-b", "x-pkg-y"]);
+		assert.deepEqual(match("*-*-*"), ["x-pkg-y"]);
+		assert.deepEqual(match("pkg"), ["pkg"]);
+		assert.deepEqual(match("a.b"), ["a.b"]);
+		assert.deepEqual(match("a*b"), ["a.b"]);
+		assert.deepEqual(match("a+b"), []);
+		assert.deepEqual(match("*"), [...dirs].sort());
+	});
+
+	it("reads at most 64 patterns", () => {
+		const children = {};
+		for (let i = 0; i < 70; i++) {
+			children[`p${i}/package.json`] = { name: `p${i}`, version: "1.0.0" };
+		}
+		const proj = makeProject({
+			"package.json": {
+				name: "root",
+				version: "1.0.0",
+				workspaces: Array.from({ length: 70 }, (_, i) => `p${i}`),
+			},
+			"package-lock.json": "{}\n",
+			"yarn.lock": YARN_HEADER,
+			...children,
+		});
+		const p = prepared(proj, "npm");
+		assert.equal(p.manifest.workspaces.length, 64);
+		assert.ok(p.manifest.workspaces.includes("p63"));
+		assert.ok(!p.manifest.workspaces.includes("p64"));
+		// yarn's counts depend on the workspaces, so it is told what happened.
+		assert.equal(prepared(proj, "yarn").partial, true);
+	});
+
+	it("reads a pattern of at most 8 segments", () => {
+		// Both patterns match a directory five levels down, because each `**`
+		// can stand for nothing. The one with nine segments is not read.
+		const proj = makeProject({
+			"package.json": {
+				name: "root",
+				version: "1.0.0",
+				workspaces: ["a/**/b/**/c/**/d/**/nine", "a/**/b/**/c/**/d/eight"],
+			},
+			"yarn.lock": YARN_HEADER,
+			"a/b/c/d/nine/package.json": { name: "nine", version: "1.0.0" },
+			"a/b/c/d/eight/package.json": { name: "eight", version: "1.0.0" },
+		});
+		const p = prepared(proj, "yarn");
+		assert.deepEqual(p.manifest.workspaces, ["a/b/c/d/eight"]);
+		assert.equal(p.partial, true);
+		assert.match(p.reason, /some workspace packages/);
+	});
+
+	it("stops at a shared visit budget", () => {
+		// Each `**/<name>` pattern visits every directory twice. 1,100
+		// directories and 12 patterns ask for about 26,000 visits; the budget is
+		// 20,000 for all patterns together, so the last ones find nothing.
+		const files = {};
+		for (let i = 0; i < 10; i++) {
+			for (let j = 0; j < 109; j++) files[`t${i}/n${j}/keep`] = "";
+		}
+		for (let k = 0; k < 12; k++) {
+			files[`t0/n0/pkg${k}/package.json`] = {
+				name: `pkg${k}`,
+				version: "1.0.0",
+			};
+		}
+		const proj = makeProject({
+			"package.json": {
+				name: "root",
+				version: "1.0.0",
+				workspaces: Array.from({ length: 12 }, (_, k) => `**/pkg${k}`),
+			},
+			"package-lock.json": "{}\n",
+			"yarn.lock": YARN_HEADER,
+			...files,
+		});
+		const { value, ms } = timed(() => prepared(proj, "yarn"));
+		assert.ok(value.manifest.workspaces.includes("t0/n0/pkg0"));
+		assert.ok(!value.manifest.workspaces.includes("t0/n0/pkg11"));
+		assert.equal(value.partial, true);
+		assert.match(value.reason, /some workspace packages/);
+		assert.ok(ms < 5000, `expansion took ${ms} ms`);
+	});
+});
+
+describe("audit results: three states, never a bare string", () => {
+	it("parseAuditCounts reads the npm, pnpm and yarn report shapes", () => {
+		const doc = JSON.stringify({
+			metadata: {
+				vulnerabilities: { info: 0, low: 1, moderate: 2, high: 3, critical: 4 },
+			},
+		});
+		assert.deepEqual(parseAuditCounts("npm", doc), { critical: 4, high: 3 });
+		assert.deepEqual(parseAuditCounts("pnpm", doc), { critical: 4, high: 3 });
+		const lines = [
+			JSON.stringify({ type: "auditAdvisory", data: { advisory: {} } }),
+			JSON.stringify({
+				type: "auditSummary",
+				data: { vulnerabilities: { high: 5, critical: 0 } },
+			}),
+			"",
+		].join("\n");
+		assert.deepEqual(parseAuditCounts("yarn", lines), { critical: 0, high: 5 });
+		assert.deepEqual(
+			parseAuditCounts(
+				"npm",
+				JSON.stringify({
+					metadata: { vulnerabilities: { critical: 0, high: 0 } },
+				}),
+			),
+			{ critical: 0, high: 0 },
+		);
+	});
+
+	it("parseAuditCounts returns null, not zeros, without a count object", () => {
+		const errorReport = JSON.stringify({
+			error: { code: "EDUPLICATEWORKSPACE", summary: "must not have ..." },
+		});
+		for (const [manager, output] of [
+			["npm", ""],
+			["npm", null],
+			["npm", "<html>502 Bad Gateway</html>"],
+			["npm", errorReport],
+			["npm", "{}"],
+			["npm", JSON.stringify({ metadata: {} })],
+			["npm", JSON.stringify({ metadata: { vulnerabilities: {} } })],
+			[
+				"npm",
+				JSON.stringify({
+					metadata: { vulnerabilities: { critical: "0", high: "0" } },
+				}),
+			],
+			[
+				"npm",
+				JSON.stringify({
+					metadata: { vulnerabilities: { critical: -1, high: 0 } },
+				}),
+			],
+			[
+				"pnpm",
+				JSON.stringify({ error: { code: "ERR_PNPM_AUDIT_NO_LOCKFILE" } }),
+			],
+			["yarn", ""],
+			["yarn", `${JSON.stringify({ type: "error", data: "boom" })}\n`],
+			["yarn", `${JSON.stringify({ type: "auditSummary", data: {} })}\n`],
+			["yarn", '{"type":"auditSummary","data":\n'],
+		]) {
+			assert.equal(
+				parseAuditCounts(manager, output),
+				null,
+				`${manager}: ${output}`,
+			);
+		}
+	});
+
+	it("runIsolatedAudit reports a skip without starting anything", () => {
+		const proj = makeProject({
+			"package.json": { name: "p" },
+			"package-lock.json": "{}\n",
+			".npmrc": "registry=https://npm.corp.test/\n",
+		});
+		const r = runIsolatedAudit(proj, "npm");
+		assert.deepEqual(Object.keys(r).sort(), [
+			"critical",
+			"high",
+			"partial",
+			"reason",
+			"status",
+		]);
+		assert.equal(r.status, "skipped");
+		assert.equal(r.critical, null);
+		assert.equal(r.high, null);
+		assert.match(r.reason, /default registry/);
+		assert.equal(runIsolatedAudit(proj, "bun").status, "failed");
+	});
+
+	it("runIsolatedAudit fails, and leaves nothing behind, when the tool is not installed", () => {
+		const proj = makeProject({
+			"package.json": { name: "p" },
+			"package-lock.json": "{}\n",
+		});
+		const tempRoot = join(dirname(proj), "temp-root");
+		const emptyBin = join(dirname(proj), "empty-bin");
+		mkdirSync(tempRoot);
+		mkdirSync(emptyBin);
+		const names = ["PATH", "Path"];
+		const saved = names.map((n) => process.env[n]);
+		for (const n of names) delete process.env[n];
+		process.env.PATH = emptyBin;
+		let r;
+		try {
+			r = withTempRoot(tempRoot, () => runIsolatedAudit(proj, "npm"));
+		} finally {
+			delete process.env.PATH;
+			names.forEach((n, i) => {
+				if (saved[i] !== undefined) process.env[n] = saved[i];
+			});
+		}
+		assert.equal(r.status, "failed");
+		assert.match(r.reason, /npm was not found on PATH/);
+		assert.equal(r.critical, null);
+		assert.deepEqual(readdirSync(tempRoot), []);
+	});
+
+	it("words a run without a report the same way for both callers", () => {
+		assert.equal(
+			auditNotRunText({ status: "skipped", reason: "yarn.lock was not found" }),
+			"not run: yarn.lock was not found",
+		);
+		assert.equal(
+			auditNotRunText({ status: "failed", reason: "" }),
+			"not run: no reason given",
+		);
+	});
+});
+
+describe("audit target: which lockfile, by the regular-file rule", () => {
+	it("takes the first lockfile present in the order npm, yarn, pnpm", () => {
+		const all = {
+			"package-lock.json": "{}\n",
+			"yarn.lock": YARN_HEADER,
+			"pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+		};
+		const pick = (...names) =>
+			auditTarget(
+				makeProject(Object.fromEntries(names.map((n) => [n, all[n]]))),
+			);
+		assert.equal(
+			pick("package-lock.json", "yarn.lock", "pnpm-lock.yaml").manager,
+			"npm",
+		);
+		assert.equal(pick("yarn.lock", "pnpm-lock.yaml").manager, "yarn");
+		assert.equal(pick("pnpm-lock.yaml").manager, "pnpm");
+		assert.equal(pick(), null);
+	});
+
+	it("identifies the lockfile by the hash of its bytes", () => {
+		const body = '{"lockfileVersion":3}\n';
+		const target = auditTarget(makeProject({ "package-lock.json": body }));
+		assert.deepEqual(target, {
+			manager: "npm",
+			lockName: "package-lock.json",
+			lockHash: createHash("sha256").update(body).digest("hex"),
+		});
+	});
+
+	it("reports a lockfile that is a directory instead of hashing it", () => {
+		const target = auditTarget(
+			makeProject({ "package-lock.json/keep": "", "yarn.lock": YARN_HEADER }),
+		);
+		assert.equal(target.manager, "npm");
+		assert.match(target.reason, /not a regular file/);
+		assert.equal(target.lockHash, undefined);
+	});
+});
+
+// ─── End to end, with a stand-in package manager ───
+//
 // The audit must never run a package manager inside the project: yarn runs the
 // script named by yarn-path / yarnPath, pnpm loads .pnpmfile.cjs, and a
 // manifest can pin another package-manager version. These tests put a stand-in
 // package manager first on PATH and record what it was shown.
 describe("dependency-audit runs the package manager in isolation", {
-	skip: process.platform === "win32",
+	skip: !POSIX,
 }, () => {
 	// Records where it ran and what it could see, then answers like an audit
 	// that found something: a JSON report on stdout and exit code 1.
@@ -226,27 +1439,44 @@ describe("dependency-audit runs the package manager in isolation", {
 		'  echo "cwd=$(pwd -P)"',
 		'  echo "args=$*"',
 		'  echo "yarn_ignore_path=$YARN_IGNORE_PATH"',
+		'  echo "corepack_project_spec=$COREPACK_ENABLE_PROJECT_SPEC"',
+		'  echo "ignore_pnpmfile=$npm_config_ignore_pnpmfile"',
 		"  echo \"files=$(find . -type f | LC_ALL=C sort | tr '\\n' ' ')\"",
 		'} > "$BADI_TEST_OUT"',
 		'cp package.json "$BADI_TEST_OUT.manifest" 2>/dev/null',
-		'[ -f .npmrc ] && cp .npmrc "$BADI_TEST_OUT.npmrc"',
+		'[ -f pnpm-workspace.yaml ] && cp pnpm-workspace.yaml "$BADI_TEST_OUT.workspace"',
 		'find . -mindepth 2 -name package.json -exec cat {} + > "$BADI_TEST_OUT.children" 2>/dev/null',
+		'[ -n "$BADI_TEST_SLEEP" ] && sleep "$BADI_TEST_SLEEP"',
 		'cat "$BADI_TEST_REPLY"',
 		"exit 1",
 		"",
 	].join("\n");
 
-	function runAudit(files, reply, setup) {
+	/** A scratch machine: stand-in tools, config dir and temp root of its own. */
+	function newSandbox() {
 		const tmp = mkdtempSync(join(tmpdir(), "badi-audit-iso-"));
-		const proj = join(tmp, "proj");
-		const bin = join(tmp, "bin");
-		mkdirSync(proj);
-		mkdirSync(bin);
-		spawnSync("git", ["init", "-q"], { cwd: proj });
+		scratchDirs.push(tmp);
+		const sb = {
+			tmp,
+			bin: join(tmp, "bin"),
+			xdg: join(tmp, "xdg"),
+			tempRoot: join(tmp, "temp-root"),
+			cacheFile: join(tmp, "xdg", "badi", "dep-audit-cache.json"),
+			projects: 0,
+		};
+		mkdirSync(sb.bin);
+		mkdirSync(sb.tempRoot);
 		for (const name of ["npm", "yarn", "pnpm"]) {
-			writeFileSync(join(bin, name), FAKE_PM);
-			chmodSync(join(bin, name), 0o755);
+			writeFileSync(join(sb.bin, name), FAKE_PM);
+			chmodSync(join(sb.bin, name), 0o755);
 		}
+		return sb;
+	}
+
+	function addProject(sb, files, setup) {
+		const proj = join(sb.tmp, `proj-${++sb.projects}`);
+		mkdirSync(proj);
+		spawnSync("git", ["init", "-q"], { cwd: proj });
 		for (const [rel, body] of Object.entries(files)) {
 			mkdirSync(dirname(join(proj, rel)), { recursive: true });
 			writeFileSync(
@@ -254,28 +1484,43 @@ describe("dependency-audit runs the package manager in isolation", {
 				typeof body === "string" ? body : JSON.stringify(body),
 			);
 		}
-		if (setup) setup({ tmp, proj });
-		const out = join(tmp, "seen");
-		const replyFile = join(tmp, "reply");
+		if (setup) setup({ tmp: sb.tmp, proj });
+		return proj;
+	}
+
+	function hookEnv(sb, proj, reply, extra = {}) {
+		const out = join(sb.tmp, `seen-${proj.split("-").pop()}`);
+		const replyFile = `${out}.reply`;
 		writeFileSync(replyFile, reply);
-		const xdg = join(tmp, "xdg");
+		const env = sandboxEnv({
+			PATH: `${sb.bin}:${process.env.PATH}`,
+			XDG_CONFIG_HOME: sb.xdg,
+			TMPDIR: sb.tempRoot,
+			BADI_TEST_OUT: out,
+			BADI_TEST_REPLY: replyFile,
+			BADI_NO_DEP_AUDIT: "",
+			...extra,
+		});
+		// The stand-in reports this one back; it must come from the hook alone.
+		delete env.npm_config_ignore_pnpmfile;
+		return { out, env };
+	}
+
+	const readCacheFile = (sb) =>
+		existsSync(sb.cacheFile)
+			? JSON.parse(readFileSync(sb.cacheFile, "utf-8"))
+			: null;
+
+	/** One session start in `proj`; what the stand-in saw and what was kept. */
+	function runIn(sb, proj, reply, extra) {
+		const { out, env } = hookEnv(sb, proj, reply, extra);
+		for (const suffix of ["", ".manifest", ".workspace", ".children"]) {
+			rmSync(out + suffix, { force: true });
+		}
 		const r = spawnSync(
 			process.execPath,
 			[join(HOOKS_DIR, "dependency-audit.mjs")],
-			{
-				input: "{}",
-				encoding: "utf-8",
-				timeout: 20000,
-				cwd: proj,
-				env: {
-					...process.env,
-					PATH: `${bin}:${process.env.PATH}`,
-					XDG_CONFIG_HOME: xdg,
-					BADI_TEST_OUT: out,
-					BADI_TEST_REPLY: replyFile,
-					BADI_NO_DEP_AUDIT: "",
-				},
-			},
+			{ input: "{}", encoding: "utf-8", timeout: 20000, cwd: proj, env },
 		);
 		const seen = {};
 		if (existsSync(out)) {
@@ -284,34 +1529,56 @@ describe("dependency-audit runs the package manager in isolation", {
 				if (i > 0) seen[line.slice(0, i)] = line.slice(i + 1).trim();
 			}
 		}
-		const read = (suffix) =>
-			existsSync(out + suffix) ? readFileSync(out + suffix, "utf-8") : null;
-		const cacheFile = join(xdg, "badi", "dep-audit-cache.json");
-		const result = {
+		const read = (file) =>
+			existsSync(file) ? readFileSync(file, "utf-8") : null;
+		const projReal = realpathSync(proj);
+		const cacheFile = readCacheFile(sb);
+		return {
 			r,
 			invoked: existsSync(out),
 			seen,
-			manifest: read(".manifest") && JSON.parse(read(".manifest")),
-			npmrc: read(".npmrc"),
-			children: read(".children"),
-			cache: existsSync(cacheFile)
-				? JSON.parse(readFileSync(cacheFile, "utf-8"))
-				: null,
-			projReal: realpathSync(proj),
-			auditDirStillExists: seen.cwd ? existsSync(seen.cwd) : null,
+			manifest: read(`${out}.manifest`) && JSON.parse(read(`${out}.manifest`)),
+			workspace: read(`${out}.workspace`),
+			children: read(`${out}.children`),
+			cacheFile,
+			// The entry of this project; null when nothing was recorded for it.
+			cache: cacheFile?.projects?.[projReal] ?? null,
+			log: read(join(proj, ".claude", "logs", "dependency-audit.md")) || "",
+			message: r.stdout.trim() ? JSON.parse(r.stdout.trim()) : null,
+			projReal,
+			leftInTempRoot: readdirSync(sb.tempRoot).filter((n) =>
+				n.startsWith("badi-audit-"),
+			),
 		};
-		rmSync(tmp, { recursive: true, force: true });
-		return result;
 	}
 
-	// An auth line as projects write it: the token is an env reference.
-	const AUTH_LINE = ["//npm.acme.test/:_authToken=$", "{NPM_TOKEN}"].join("");
+	function runAudit(files, reply, setup, extra) {
+		const sb = newSandbox();
+		return runIn(sb, addProject(sb, files, setup), reply, extra);
+	}
 
+	/** Move a project's cache entry into the past. */
+	function ageEntry(sb, projReal, ms) {
+		const data = readCacheFile(sb);
+		data.projects[projReal].lastCheck = new Date(Date.now() - ms)
+			.toISOString()
+			.replace(/\.\d{3}Z$/, "Z");
+		writeFileSync(sb.cacheFile, JSON.stringify(data));
+	}
+
+	const HOUR = 3600 * 1000;
 	const NPM_REPORT = JSON.stringify({
 		metadata: { vulnerabilities: { critical: 2, high: 3 } },
 	});
+	const CLEAN_REPORT = JSON.stringify({
+		metadata: { vulnerabilities: { critical: 0, high: 0 } },
+	});
+	const NPM_PROJECT = {
+		"package.json": { name: "p", version: "1.0.0" },
+		"package-lock.json": "{}\n",
+	};
 
-	it("npm: sees only the lockfile, a dependency-only manifest and registry lines", () => {
+	it("npm: sees only the lockfile and a dependency-only manifest", () => {
 		const t = runAudit(
 			{
 				"package.json": {
@@ -325,7 +1592,7 @@ describe("dependency-audit runs the package manager in isolation", {
 				"package-lock.json": "{}\n",
 				"repo-script.js": "throw new Error('must never run')\n",
 				".npmrc": [
-					"registry=https://registry.example.test/",
+					"registry=https://registry.npmjs.org/",
 					"@acme:registry=https://npm.acme.test/",
 					AUTH_LINE,
 					"onload-script=./repo-script.js",
@@ -345,7 +1612,8 @@ describe("dependency-audit runs the package manager in isolation", {
 			!t.seen.cwd.startsWith(`${t.projReal}/`),
 			"audit ran inside the project",
 		);
-		assert.equal(t.seen.files, "./.npmrc ./package-lock.json ./package.json");
+		// No .npmrc: not one line of project configuration reaches the tool.
+		assert.equal(t.seen.files, "./package-lock.json ./package.json");
 		assert.deepEqual(Object.keys(t.manifest).sort(), [
 			"dependencies",
 			"devDependencies",
@@ -354,27 +1622,29 @@ describe("dependency-audit runs the package manager in isolation", {
 			"version",
 		]);
 		assert.deepEqual(t.manifest.dependencies, { left: "1.0.0" });
-		assert.deepEqual(t.npmrc.trim().split("\n"), [
-			"registry=https://registry.example.test/",
-			"@acme:registry=https://npm.acme.test/",
-			AUTH_LINE,
-		]);
-		assert.equal(t.auditDirStillExists, false, "temp dir must be removed");
+		assert.equal(t.seen.yarn_ignore_path, "1");
+		assert.equal(t.seen.corepack_project_spec, "0");
+		// npm warns about env config keys it does not know.
+		assert.equal(t.seen.ignore_pnpmfile, "");
+		assert.deepEqual(t.leftInTempRoot, [], "temp dir must be removed");
 	});
 
 	it("reports findings even though the audit tool exits non-zero", () => {
-		const t = runAudit(
-			{
-				"package.json": { name: "p", version: "1.0.0" },
-				"package-lock.json": "{}\n",
-			},
-			NPM_REPORT,
-		);
+		const t = runAudit(NPM_PROJECT, NPM_REPORT);
+		assert.equal(t.cacheFile.version, 2);
+		assert.equal(t.cache.status, "ran");
 		assert.equal(t.cache.critical, 2);
 		assert.equal(t.cache.high, 3);
-		const msg = JSON.parse(t.r.stdout.trim());
-		assert.equal(msg.hookSpecificOutput.hookEventName, "SessionStart");
-		assert.match(msg.hookSpecificOutput.additionalContext, /2 critical/);
+		assert.equal(t.cache.manager, "npm");
+		assert.equal(t.message.hookSpecificOutput.hookEventName, "SessionStart");
+		const text = t.message.hookSpecificOutput.additionalContext;
+		assert.match(text, /2 critical \/ 3 high advisories/);
+		assert.match(text, /npm, checked on an isolated copy outside the project/);
+		assert.match(text, /Ask the user before running a package-manager command/);
+		// The agent is told what was found, never which command to run: started
+		// in the project, a package manager loads what the isolation keeps out.
+		assert.doesNotMatch(text, /`|audit fix|npm audit/);
+		assert.match(t.log, /\| npm \| Critical: 2 \| High: 3$/m);
 	});
 
 	it("yarn: copies reduced workspace manifests, never the rc files", () => {
@@ -382,17 +1652,18 @@ describe("dependency-audit runs the package manager in isolation", {
 			{
 				"package.json": {
 					name: "root",
+					version: "1.0.0",
 					private: true,
 					workspaces: ["packages/*", "tools/cli", "../outside/*"],
 					resolutions: { left: "1.0.1" },
 					packageManager: "yarn@4.0.0",
 				},
-				"yarn.lock": "# yarn lockfile v1\n",
+				"yarn.lock": yarnLock("left@1.0.0:"),
 				"packages/a/package.json": {
 					name: "a",
 					version: "1.0.0",
 					scripts: { postinstall: "node ../../repo-script.js" },
-					dependencies: { left: "1.0.0" },
+					dependencies: { left: "1.0.0", fetched: "https://host.test/f.tgz" },
 				},
 				"packages/not-a-package/readme.md": "x\n",
 				"tools/cli/package.json": { name: "cli", version: "0.1.0" },
@@ -415,12 +1686,31 @@ describe("dependency-audit runs the package manager in isolation", {
 			"./package.json ./packages/a/package.json ./tools/cli/package.json ./yarn.lock",
 		);
 		assert.equal(t.seen.yarn_ignore_path, "1");
+		assert.equal(t.seen.corepack_project_spec, "0");
+		assert.equal(t.seen.ignore_pnpmfile, "");
 		assert.deepEqual(t.manifest.workspaces, ["packages/a", "tools/cli"]);
 		assert.deepEqual(t.manifest.resolutions, { left: "1.0.1" });
 		assert.equal(t.manifest.packageManager, undefined);
-		assert.doesNotMatch(t.children, /postinstall|scripts|outside-x/);
+		assert.doesNotMatch(t.children, /postinstall|scripts|outside-x|host\.test/);
 		assert.match(t.children, /"name":"a"/);
 		assert.equal(t.cache.high, 4);
+		// High only: a message with the right event name, and no incident line.
+		assert.equal(t.message.hookSpecificOutput.hookEventName, "SessionStart");
+		assert.match(
+			t.message.hookSpecificOutput.additionalContext,
+			/0 critical \/ 4 high advisories .*part of the project was left out/,
+		);
+		// What was left out is in the log line: the unpinned URL dependency and
+		// the workspace pattern that points outside the project.
+		assert.match(
+			t.log,
+			/\| yarn \| Critical: 0 \| High: 4 \| partial \(left out: /,
+		);
+		assert.match(
+			t.log,
+			/1 dependency entry yarn cannot resolve from yarn\.lock alone/,
+		);
+		assert.match(t.log, /some workspace packages/);
 	});
 
 	it("pnpm: the pnpmfile and workspace settings stay behind", () => {
@@ -434,12 +1724,20 @@ describe("dependency-audit runs the package manager in isolation", {
 				"pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
 				"pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n",
 				".pnpmfile.cjs": "throw new Error('must never run')\n",
+				".npmrc": "color=true\rpnpmfile=pnpm-lock.yaml\n",
 			},
 			NPM_REPORT,
 		);
 		assert.ok(t.invoked);
-		assert.equal(t.seen.files, "./package.json ./pnpm-lock.yaml");
+		assert.equal(
+			t.seen.files,
+			"./package.json ./pnpm-lock.yaml ./pnpm-workspace.yaml",
+		);
+		// The stub, not the project's file: it only marks the workspace root.
+		assert.equal(t.workspace, "packages: []\n");
 		assert.equal(t.manifest.pnpm, undefined);
+		assert.equal(t.seen.ignore_pnpmfile, "true");
+		assert.equal(t.seen.corepack_project_spec, "0");
 		assert.equal(t.cache.critical, 2);
 	});
 
@@ -457,6 +1755,291 @@ describe("dependency-audit runs the package manager in isolation", {
 		);
 		assert.equal(t.r.status, 0);
 		assert.equal(t.invoked, false);
-		assert.equal(t.cache.critical, 0);
+		// Not hashed, not cached, and above all not recorded as clean.
+		assert.equal(t.cacheFile, null);
+		assert.equal(t.message, null);
+		assert.match(
+			t.log,
+			/\| npm \| not run: package-lock\.json is not a regular file/,
+		);
+	});
+
+	it("a symlinked lockfile is reported even when another lockfile is real", () => {
+		const t = runAudit(
+			{
+				"package.json": { name: "p", version: "1.0.0" },
+				"yarn.lock": YARN_HEADER,
+			},
+			NPM_REPORT,
+			({ tmp, proj }) => {
+				writeFileSync(join(tmp, "elsewhere.json"), "{}\n");
+				symlinkSync(
+					join(tmp, "elsewhere.json"),
+					join(proj, "package-lock.json"),
+				);
+			},
+		);
+		assert.equal(t.invoked, false);
+		assert.equal(t.cacheFile, null);
+		assert.match(t.log, /not run: package-lock\.json is not a regular file/);
+	});
+
+	it("a custom default registry: nothing runs and nothing is cached as clean", () => {
+		const sb = newSandbox();
+		const proj = addProject(sb, {
+			...NPM_PROJECT,
+			".npmrc": "color=true\rregistry=https://npm.corp.test/\n",
+		});
+		const first = runIn(sb, proj, CLEAN_REPORT);
+		assert.equal(first.r.status, 0);
+		assert.equal(first.invoked, false);
+		assert.equal(first.cacheFile, null, "a skip is not cached at all");
+		assert.equal(first.message, null);
+		assert.match(
+			first.log,
+			/\| npm \| not run: the project \.npmrc sets the default registry to "npm\.corp\.test"/,
+		);
+		// Not cached, so the answer changes as soon as the project does.
+		writeFileSync(join(proj, ".npmrc"), "color=true\n");
+		const second = runIn(sb, proj, CLEAN_REPORT);
+		assert.equal(second.invoked, true);
+		assert.equal(second.cache.status, "ran");
+	});
+
+	for (const [label, reply, reason] of [
+		[
+			"an error report",
+			JSON.stringify({
+				error: {
+					code: "EDUPLICATEWORKSPACE",
+					summary: "must not have multiple workspaces with the same name",
+				},
+			}),
+			/not run: EDUPLICATEWORKSPACE: must not have multiple workspaces/,
+		],
+		[
+			"output that is not a report",
+			"<html>502</html>\n",
+			/not run: no parsable report/,
+		],
+		["no output", "", /not run: no parsable report/],
+	]) {
+		it(`a run that gave ${label} is not recorded as clean`, () => {
+			const sb = newSandbox();
+			const proj = addProject(sb, NPM_PROJECT);
+			const first = runIn(sb, proj, reply);
+			assert.equal(first.r.status, 0);
+			assert.equal(first.invoked, true);
+			assert.equal(first.cache.status, "failed");
+			assert.equal(first.cache.critical, null);
+			assert.equal(first.cache.high, null);
+			assert.equal(first.message, null);
+			assert.match(first.log, reason);
+			assert.doesNotMatch(first.log, /Critical: 0/);
+			assert.deepEqual(first.leftInTempRoot, []);
+
+			// Within the hour the tool is not started again...
+			const soon = runIn(sb, proj, NPM_REPORT);
+			assert.equal(soon.invoked, false);
+			assert.equal(soon.cache.status, "failed");
+			// ...after it, the audit is retried, and its findings are reported.
+			ageEntry(sb, first.projReal, HOUR + 60_000);
+			const later = runIn(sb, proj, NPM_REPORT);
+			assert.equal(later.invoked, true);
+			assert.equal(later.cache.status, "ran");
+			assert.equal(later.cache.critical, 2);
+			assert.match(
+				later.message.hookSpecificOutput.additionalContext,
+				/2 critical/,
+			);
+		});
+	}
+
+	it("a timeout is a failed run, and the directory is removed", () => {
+		const sb = newSandbox();
+		const proj = addProject(sb, NPM_PROJECT);
+		const { env } = hookEnv(sb, proj, NPM_REPORT, { BADI_TEST_SLEEP: "5" });
+		// The hook's own limit is 25 s; the runner is called directly here so
+		// the test can use a short one.
+		const script =
+			`import { runIsolatedAudit } from ${JSON.stringify(pathToFileURL(join(HOOKS_DIR, "_util.mjs")).href)};` +
+			'console.log(JSON.stringify(runIsolatedAudit(process.argv[1], "npm", 1000)));';
+		const r = spawnSync(
+			process.execPath,
+			["--input-type=module", "-e", script, proj],
+			{ encoding: "utf-8", timeout: 20000, env },
+		);
+		assert.equal(r.status, 0, r.stderr);
+		assert.deepEqual(JSON.parse(r.stdout), {
+			status: "failed",
+			reason: "npm audit timed out after 1 s",
+			critical: null,
+			high: null,
+			partial: false,
+		});
+		assert.deepEqual(readdirSync(sb.tempRoot), []);
+	});
+
+	it("keeps a report for a day and reruns when the lockfile changes", () => {
+		const sb = newSandbox();
+		const proj = addProject(sb, NPM_PROJECT);
+		const first = runIn(sb, proj, CLEAN_REPORT);
+		assert.equal(first.invoked, true);
+		assert.deepEqual(
+			{
+				status: first.cache.status,
+				critical: first.cache.critical,
+				high: first.cache.high,
+			},
+			{ status: "ran", critical: 0, high: 0 },
+		);
+		assert.equal(first.message, null);
+		assert.equal(runIn(sb, proj, NPM_REPORT).invoked, false);
+
+		ageEntry(sb, first.projReal, 2 * HOUR);
+		assert.equal(runIn(sb, proj, NPM_REPORT).invoked, false, "still fresh");
+		ageEntry(sb, first.projReal, 25 * HOUR);
+		assert.equal(runIn(sb, proj, CLEAN_REPORT).invoked, true, "a day old");
+
+		writeFileSync(join(proj, "package-lock.json"), '{"changed":true}\n');
+		const changed = runIn(sb, proj, CLEAN_REPORT);
+		assert.equal(changed.invoked, true, "another lockfile");
+		assert.notEqual(changed.cache.lockHash, first.cache.lockHash);
+	});
+
+	it("caches and throttles per project: a second project is still warned", () => {
+		const sb = newSandbox();
+		const a = addProject(sb, NPM_PROJECT);
+		const b = addProject(sb, NPM_PROJECT);
+		const first = runIn(sb, a, NPM_REPORT);
+		assert.match(
+			first.message.hookSpecificOutput.additionalContext,
+			/2 critical/,
+		);
+
+		// Same lockfile bytes, same minute: with one shared entry this session
+		// was a cache hit, and with one shared throttle it was silenced.
+		const second = runIn(sb, b, NPM_REPORT);
+		assert.equal(second.invoked, true);
+		assert.match(
+			second.message.hookSpecificOutput.additionalContext,
+			/2 critical/,
+		);
+		assert.deepEqual(
+			Object.keys(second.cacheFile.projects).sort(),
+			[first.projReal, second.projReal].sort(),
+		);
+		assert.ok(second.cacheFile.projects[first.projReal].lastInjectedAt > 0);
+		assert.ok(second.cache.lastInjectedAt > 0);
+
+		// Back in the first project: its own entry is still good.
+		const again = runIn(sb, a, NPM_REPORT);
+		assert.equal(again.invoked, false);
+		assert.equal(again.message, null);
+	});
+
+	it("repeats the message at most once an hour within one project", () => {
+		const sb = newSandbox();
+		const proj = addProject(sb, NPM_PROJECT);
+		assert.ok(runIn(sb, proj, NPM_REPORT).message);
+		writeFileSync(join(proj, "package-lock.json"), '{"changed":1}\n');
+		const soon = runIn(sb, proj, NPM_REPORT);
+		assert.equal(soon.invoked, true);
+		assert.equal(soon.message, null, "a second message within the hour");
+		assert.equal(soon.cache.critical, 2);
+
+		const data = readCacheFile(sb);
+		data.projects[soon.projReal].lastInjectedAt = Date.now() - HOUR - 60_000;
+		writeFileSync(sb.cacheFile, JSON.stringify(data));
+		writeFileSync(join(proj, "package-lock.json"), '{"changed":2}\n');
+		assert.ok(runIn(sb, proj, NPM_REPORT).message, "an hour later");
+	});
+
+	it("reads a cache file in the old single-entry shape as empty", () => {
+		const sb = newSandbox();
+		const proj = addProject(sb, NPM_PROJECT);
+		mkdirSync(dirname(sb.cacheFile), { recursive: true });
+		// What the hook wrote before: one entry for every project, here fresh,
+		// for this very lockfile, with the message throttle just used.
+		writeFileSync(
+			sb.cacheFile,
+			JSON.stringify({
+				lastCheck: new Date().toISOString(),
+				lockHash: auditTarget(proj).lockHash,
+				critical: 0,
+				high: 0,
+				manager: "npm",
+				lastInjectedAt: Date.now(),
+			}),
+		);
+		const t = runIn(sb, proj, NPM_REPORT);
+		assert.equal(t.invoked, true);
+		assert.ok(t.message, "the old global throttle must not apply");
+		assert.deepEqual(Object.keys(t.cacheFile), ["version", "projects"]);
+		assert.deepEqual(Object.keys(t.cacheFile.projects), [t.projReal]);
+	});
+
+	it("drops entries older than 30 days when it writes", () => {
+		const sb = newSandbox();
+		const proj = addProject(sb, NPM_PROJECT);
+		const daysAgo = (n) => new Date(Date.now() - n * 24 * HOUR).toISOString();
+		const entry = (lastCheck) => ({
+			lastCheck,
+			lockHash: "x",
+			critical: 0,
+			high: 0,
+			manager: "npm",
+			status: "ran",
+			lastInjectedAt: 0,
+		});
+		mkdirSync(dirname(sb.cacheFile), { recursive: true });
+		writeFileSync(
+			sb.cacheFile,
+			JSON.stringify({
+				version: 2,
+				projects: {
+					"/projects/recent": entry(daysAgo(29)),
+					"/projects/old": entry(daysAgo(31)),
+					"/projects/undated": entry("not a date"),
+				},
+			}),
+		);
+		const t = runIn(sb, proj, CLEAN_REPORT);
+		assert.deepEqual(
+			Object.keys(t.cacheFile.projects).sort(),
+			["/projects/recent", t.projReal].sort(),
+		);
+	});
+
+	it("removes the audit directory when the hook is told to stop", async () => {
+		const sb = newSandbox();
+		const proj = addProject(sb, NPM_PROJECT);
+		const { out, env } = hookEnv(sb, proj, NPM_REPORT, {
+			BADI_TEST_SLEEP: "2",
+		});
+		const child = spawn(
+			process.execPath,
+			[join(HOOKS_DIR, "dependency-audit.mjs")],
+			{ cwd: proj, env, stdio: ["pipe", "ignore", "ignore"] },
+		);
+		child.stdin.end("{}");
+		const exited = new Promise((done) => child.on("exit", done));
+		// Wait until the stand-in tool is running inside the audit directory.
+		const deadline = Date.now() + 10_000;
+		while (!existsSync(out) && Date.now() < deadline) {
+			await new Promise((next) => setTimeout(next, 25));
+		}
+		assert.ok(existsSync(out), "the stand-in package manager never started");
+		const during = readdirSync(sb.tempRoot).filter((n) =>
+			n.startsWith("badi-audit-"),
+		);
+		assert.equal(during.length, 1);
+		child.kill("SIGTERM");
+		await exited;
+		assert.deepEqual(
+			readdirSync(sb.tempRoot).filter((n) => n.startsWith("badi-audit-")),
+			[],
+			"a stopped hook must not leave its copy of the lockfile behind",
+		);
 	});
 });

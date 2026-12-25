@@ -178,6 +178,46 @@ describe("claude adapter", () => {
 		claudeAdapter.update({ target: tmp, src: SRC, force: true });
 		assert.ok(readFileSync(memPath, "utf-8").includes("Ozel icerik"));
 	});
+
+	it("safe update preserves existing non-hook files but keeps hook scripts current", () => {
+		// Hook scripts are badi's code, not user content: a project that kept
+		// its old copies would never receive a fix made in the package.
+		const settings = join(tmp, ".claude", "settings.json");
+		const agent = join(tmp, ".claude", "agents", "auditor.md");
+		const hook = join(tmp, ".claude", "hooks", "guard-bash.mjs");
+		const mySettings = '{"permissions":{"allow":["Bash(ls:*)"]},"hooks":{}}\n';
+		writeFileSync(settings, mySettings);
+		writeFileSync(agent, "---\nname: auditor\n---\nmy own edit\n");
+		writeFileSync(hook, "// a hook script from an older badi\n");
+
+		const r = claudeAdapter.update({ target: tmp, src: SRC });
+
+		assert.equal(readFileSync(settings, "utf-8"), mySettings);
+		assert.ok(readFileSync(agent, "utf-8").includes("my own edit"));
+		assert.deepEqual(
+			readFileSync(hook),
+			readFileSync(join(SRC, "hooks", "guard-bash.mjs")),
+		);
+		assert.deepEqual(r.hooks.refreshed, [
+			{ file: "hooks/guard-bash.mjs", was: "differs" },
+		]);
+	});
+
+	it("doctor fails on a hook script that differs from the package", () => {
+		const hook = join(tmp, ".claude", "hooks", "guard-bash.mjs");
+		writeFileSync(hook, "// a hook script from an older badi\n");
+		const stale = claudeAdapter.doctor({ target: tmp });
+		assert.ok(stale.fail >= 1);
+		assert.equal(stale.pass + stale.warn + stale.fail, stale.checks.length);
+
+		claudeAdapter.update({ target: tmp, src: SRC });
+		const current = claudeAdapter.doctor({ target: tmp });
+		assert.equal(
+			current.checks.find((c) => c.label.startsWith("Hook scripts match"))
+				.status,
+			"pass",
+		);
+	});
 });
 
 describe("cursor adapter", () => {

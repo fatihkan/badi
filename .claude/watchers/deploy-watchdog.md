@@ -29,6 +29,12 @@ true, then:
 badi agent install deploy-watchdog
 \`\`\`
 
+Installing pins this watcher file: after any later edit (switching `active` included),
+the scheduled runs stop until you run the install command again.
+
+The log path above is relative, so it has to stay inside the project, links resolved.
+To watch a log that lives elsewhere, write its absolute path.
+
 ### Adding a Slack/Discord webhook (optional)
 
 In the frontmatter:

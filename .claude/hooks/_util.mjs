@@ -12,7 +12,6 @@ import { execFileSync, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	appendFileSync,
-	copyFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -23,6 +22,7 @@ import {
 	renameSync,
 	rmSync,
 	statSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -404,9 +404,13 @@ export function configDir(app) {
 // else, that is code execution at session start, before the user has decided
 // to run anything from it.
 //
-// So the audit runs in an empty temp directory that holds only the lockfile,
-// manifests reduced to their dependency fields, and the registry/auth lines of
-// the project .npmrc. Nothing else from the project is visible to the tool.
+// So the audit runs in an empty temp directory that holds only the lockfile
+// and manifests reduced to their dependency fields. No project configuration
+// is forwarded: one .npmrc line is enough to load a script (a bare carriage
+// return hides `pnpmfile=` behind any allowed key) or to choose the host that
+// receives the request together with the credentials sent along. The project's
+// .npmrc and .yarnrc are read for one purpose only, to decide whether the
+// audit may run at all.
 
 const AUDIT_LOCKFILES = {
 	npm: "package-lock.json",
@@ -421,10 +425,34 @@ const AUDIT_DEP_FIELDS = [
 ];
 const AUDIT_MAX_WORKSPACES = 300;
 const AUDIT_MAX_DEPTH = 8;
-// .npmrc lines that only say where to ask and how to authenticate. Everything
-// else (script hooks, pnpmfile paths, TLS switches) stays behind.
-const NPMRC_KEEP =
-	/^\s*(?:(?:@[\w.-]+:)?registry|\/\/[^\s=]+:(?:_authToken|_auth|_password|username)|always-auth)\s*=/;
+const AUDIT_MAX_PATTERNS = 64;
+const AUDIT_MAX_SEGMENTS = 8;
+const AUDIT_MAX_PATTERN_LENGTH = 1024;
+const AUDIT_VISIT_BUDGET = 20_000;
+const AUDIT_MAX_LOCK_BYTES = 64 * 1024 * 1024;
+const AUDIT_MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
+const AUDIT_MAX_RC_BYTES = 64 * 1024;
+// Both serve the public registry's data. A project that names one of them
+// asks for nothing the isolated run does not do anyway.
+const AUDIT_PUBLIC_REGISTRIES = new Set([
+	"registry.npmjs.org",
+	"registry.yarnpkg.com",
+]);
+
+/**
+ * Bytes of `file` when it is a regular file of at most `maxBytes`, else null.
+ * lstat, never stat: a link is not followed, wherever it leads.
+ */
+function readRegularFile(file, maxBytes) {
+	try {
+		const st = lstatSync(file);
+		if (!st.isFile() || st.size > maxBytes) return null;
+		const data = readFileSync(file);
+		return data.length > maxBytes ? null : data;
+	} catch {
+		return null;
+	}
+}
 
 function isRegularFile(p) {
 	try {
@@ -451,45 +479,289 @@ function stringMap(value) {
 	return Object.keys(out).length ? out : null;
 }
 
-/** package.json reduced to identity + dependency maps. null if unreadable. */
-function readReducedManifest(file) {
-	if (!isRegularFile(file)) return null;
-	let pkg;
-	try {
-		pkg = JSON.parse(readFileSync(file, "utf-8"));
-	} catch {
-		return null;
-	}
-	if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return null;
-	const reduced = {
-		name: typeof pkg.name === "string" && pkg.name ? pkg.name : "audit-target",
-		version:
-			typeof pkg.version === "string" && pkg.version ? pkg.version : "0.0.0",
-		private: true,
-	};
-	for (const field of AUDIT_DEP_FIELDS) {
-		const map = stringMap(pkg[field]);
-		if (map) reduced[field] = map;
-	}
-	return { reduced, pkg };
+/**
+ * One printable line. Reasons carry text from the project and from the tool's
+ * output into logs and terminals, so control and formatting characters go.
+ */
+function cleanAuditText(text, max = 400) {
+	return String(text ?? "")
+		.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, max);
 }
 
+/** The lockfile's bytes, or the reason it cannot be audited. */
+function readAuditLock(root, lockName) {
+	const file = join(root, lockName);
+	let st;
+	try {
+		st = lstatSync(file);
+	} catch {
+		return { reason: `${lockName} was not found` };
+	}
+	if (!st.isFile()) {
+		return {
+			reason: `${lockName} is not a regular file (a link or special file is never followed)`,
+		};
+	}
+	if (st.size > AUDIT_MAX_LOCK_BYTES) {
+		return { reason: `${lockName} is larger than 64 MiB` };
+	}
+	try {
+		return { bytes: readFileSync(file) };
+	} catch (e) {
+		return { reason: `${lockName} could not be read (${e?.code || "error"})` };
+	}
+}
+
+/**
+ * Which lockfile an audit of `root` is about: the first one present, in the
+ * order npm, yarn, pnpm. Presence is by lstat, so a lockfile that is a link is
+ * reported with a `reason` instead of being followed, hashed or passed over.
+ * Returns null when there is no lockfile, else { manager, lockName, lockHash }
+ * or { manager, lockName, reason }.
+ */
+export function auditTarget(root) {
+	for (const [manager, lockName] of Object.entries(AUDIT_LOCKFILES)) {
+		try {
+			lstatSync(join(root, lockName));
+		} catch {
+			continue;
+		}
+		const lock = readAuditLock(root, lockName);
+		if (lock.reason) return { manager, lockName, reason: lock.reason };
+		return {
+			manager,
+			lockName,
+			lockHash: createHash("sha256").update(lock.bytes).digest("hex"),
+		};
+	}
+	return null;
+}
+
+function unquote(value) {
+	const v = value.trim();
+	const q = v[0];
+	return v.length >= 2 && (q === '"' || q === "'") && v.endsWith(q)
+		? v.slice(1, -1)
+		: v;
+}
+
+// A bare carriage return ends a line for npm, pnpm and yarn alike, so it has
+// to end one here too: otherwise `x=1<CR>registry=...` is one harmless line to
+// this check and a registry setting to the tool.
+const RC_LINE_BREAK = /[\r\n]+/;
+
+/** Every value a project .npmrc gives the default registry (ini `registry=`). */
+function npmrcRegistries(text) {
+	const values = [];
+	for (const raw of text.split(RC_LINE_BREAK)) {
+		const line = raw.trim();
+		if (!line || line[0] === ";" || line[0] === "#") continue;
+		const eq = line.indexOf("=");
+		const key = unquote(eq === -1 ? line : line.slice(0, eq));
+		// `registry[]=` is the ini spelling of a list under the same key.
+		if (key !== "registry" && key !== "registry[]") continue;
+		values.push(eq === -1 ? "" : unquote(line.slice(eq + 1)));
+	}
+	return values;
+}
+
+/**
+ * Every value a project .yarnrc gives the default registry. yarn classic
+ * accepts `registry "url"`, `registry: "url"`, a quoted key, and `--registry`
+ * or `--<command>.registry` (rc lines that become command-line flags).
+ */
+function yarnrcRegistries(text) {
+	const values = [];
+	for (const raw of text.split(RC_LINE_BREAK)) {
+		const m = raw
+			.trim()
+			.match(
+				/^(?:"(?:--(?:[\w-]+\.)?)?registry"|(?:--(?:[\w-]+\.)?)?registry)(?:\s*:\s*|\s+|$)(.*)$/,
+			);
+		if (m) values.push(unquote(m[1]));
+	}
+	return values;
+}
+
+/**
+ * Why the project's registry setting rules the audit out, or "".
+ *
+ * The isolated run forwards no project configuration, so its request goes to
+ * the user's own default registry. For a project that points the default
+ * registry somewhere else, that would send its package names to a registry it
+ * did not choose, and forwarding the setting instead is the hole this
+ * isolation closes. Neither is acceptable, so such a project is not audited.
+ * Scoped registries and auth lines change nothing about the bulk request and
+ * are simply left behind.
+ */
+function projectRegistryReason(root, manager) {
+	const sources = [[".npmrc", npmrcRegistries]];
+	if (manager === "yarn") sources.push([".yarnrc", yarnrcRegistries]);
+	for (const [name, parse] of sources) {
+		const data = readRegularFile(join(root, name), AUDIT_MAX_RC_BYTES);
+		if (!data) continue;
+		for (const value of parse(data.toString("utf-8"))) {
+			let host = "";
+			try {
+				host = new URL(value).hostname.toLowerCase();
+			} catch {
+				/* not a URL: reported below without echoing it */
+			}
+			if (AUDIT_PUBLIC_REGISTRIES.has(host)) continue;
+			const where = host
+				? `"${cleanAuditText(host, 80)}"`
+				: "a value that is not a plain URL";
+			return (
+				`the project ${name} sets the default registry to ${where}, and project ` +
+				"registry settings are not forwarded to the isolated audit; " +
+				`run \`${manager} audit\` in the project yourself if you trust its configuration`
+			);
+		}
+	}
+	return "";
+}
+
+/** yarn classic writes this marker; later yarn versions use another format. */
+function isYarnV1Lock(text) {
+	let seen = 0;
+	for (const line of text.slice(0, 4096).split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		if (line.includes("# yarn lockfile v1")) return true;
+		if (++seen >= 5) break;
+	}
+	return false;
+}
+
+/**
+ * The patterns yarn.lock pins ("name@spec"): unindented lines ending in ":",
+ * comma-separated, each optionally quoted.
+ */
+function yarnLockKeys(text) {
+	const keys = new Set();
+	for (const raw of text.split(/\r?\n/)) {
+		if (!raw || raw[0] === " " || raw[0] === "\t" || raw[0] === "#") continue;
+		const line = raw.trimEnd();
+		if (!line.endsWith(":")) continue;
+		let current = "";
+		let quoted = false;
+		const push = () => {
+			const key = current.trim();
+			if (key) keys.add(key);
+			current = "";
+		};
+		for (let i = 0; i < line.length - 1; i++) {
+			const ch = line[i];
+			if (ch === '"') quoted = !quoted;
+			else if (ch === "\\" && quoted && i + 2 < line.length)
+				current += line[++i];
+			else if (ch === "," && !quoted) push();
+			else current += ch;
+		}
+		push();
+	}
+	return keys;
+}
+
+/** A version, range or tag: nothing that names a host, a repository or a path. */
+function isRegistrySpec(spec) {
+	return !/[:/\\]/.test(spec);
+}
+
+/**
+ * A spec yarn classic reads from the local disk (`file:`, `link:`, a relative
+ * or absolute path). Unlike a registry, tarball or git spec, a lockfile entry
+ * does not stop yarn from opening the path again on every run.
+ */
+function isLocalPathSpec(spec) {
+	return /^(?:file:|link:|\.{1,2}[\\/]|[\\/]|[A-Za-z]:[\\/])/.test(spec);
+}
+
+/**
+ * `*` stands for any run of characters inside one path segment. Matched by
+ * hand in one pass: a RegExp built from project text backtracks on it.
+ */
+function matchStar(pattern, name) {
+	const parts = pattern.split("*");
+	if (parts.length === 1) return pattern === name;
+	const first = parts[0];
+	const last = parts[parts.length - 1];
+	if (name.length < first.length + last.length) return false;
+	if (!name.startsWith(first) || !name.endsWith(last)) return false;
+	let pos = first.length;
+	const end = name.length - last.length;
+	for (let i = 1; i < parts.length - 1; i++) {
+		const at = name.indexOf(parts[i], pos);
+		if (at === -1 || at + parts[i].length > end) return false;
+		pos = at + parts[i].length;
+	}
+	return true;
+}
+
+/** Does a path (as segments) match a pattern (as segments, `**` = any depth)? */
+function matchSegments(segs, parts) {
+	const memo = new Map();
+	const from = (i, j) => {
+		if (i === segs.length) return j === parts.length;
+		const key = i * (parts.length + 1) + j;
+		if (memo.has(key)) return memo.get(key);
+		const ok =
+			segs[i] === "**"
+				? from(i + 1, j) || (j < parts.length && from(i, j + 1))
+				: j < parts.length &&
+					matchStar(segs[i], parts[j]) &&
+					from(i + 1, j + 1);
+		memo.set(key, ok);
+		return ok;
+	};
+	return from(0, 0);
+}
+
+/**
+ * Workspace patterns as segment lists: `include`, `exclude` (the negated
+ * ones) and `limited`, true when a pattern had to be left out (too many, too
+ * long, outside the project, or glob syntax this expander does not read).
+ */
 function workspacePatterns(pkg) {
 	const raw = Array.isArray(pkg.workspaces)
 		? pkg.workspaces
 		: Array.isArray(pkg.workspaces?.packages)
 			? pkg.workspaces.packages
 			: [];
-	return raw
-		.filter((p) => typeof p === "string" && p && !p.startsWith("!"))
-		.map((p) => p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, ""))
-		.filter(
-			(p) =>
-				p &&
-				!p.startsWith("/") &&
-				!/^[A-Za-z]:/.test(p) &&
-				!p.split("/").includes(".."),
-		);
+	const include = [];
+	const exclude = [];
+	let limited = raw.length > AUDIT_MAX_PATTERNS;
+	for (const entry of raw.slice(0, AUDIT_MAX_PATTERNS)) {
+		if (typeof entry !== "string" || !entry) continue;
+		const negated = entry.startsWith("!");
+		// Checked before anything scans the text: the patterns come from the project.
+		if (entry.length > AUDIT_MAX_PATTERN_LENGTH) {
+			limited ||= !negated;
+			continue;
+		}
+		const path = (negated ? entry.slice(1) : entry).replaceAll("\\", "/");
+		const segs = path
+			.split("/")
+			.filter(
+				(seg, i, all) =>
+					seg && seg !== "." && !(seg === "**" && all[i - 1] === "**"),
+			);
+		if (!segs.length) continue;
+		if (
+			segs.length > AUDIT_MAX_SEGMENTS ||
+			path.startsWith("/") ||
+			/^[A-Za-z]:/.test(path) ||
+			segs.includes("..") ||
+			/[?[\]{}()]/.test(path)
+		) {
+			limited ||= !negated;
+			continue;
+		}
+		(negated ? exclude : include).push(segs);
+	}
+	return { include, exclude, limited };
 }
 
 function childDirs(dir) {
@@ -507,154 +779,480 @@ function childDirs(dir) {
 	}
 }
 
-/** Workspace directories (relative, "/"-separated) that hold a package.json. */
+/**
+ * Workspace directories (relative, "/"-separated) that hold a package.json.
+ * The work is bounded whatever the patterns say: one visit budget for all of
+ * them, and each (directory, rest of pattern) pair is expanded once, so a
+ * pattern that repeats `**` costs the size of the tree, not a power of it.
+ */
 function expandWorkspaceDirs(root, patterns) {
 	const found = new Set();
-	const visit = (abs, rel, segs, depth) => {
-		if (found.size >= AUDIT_MAX_WORKSPACES || depth > AUDIT_MAX_DEPTH) return;
-		if (segs.length === 0) {
-			if (rel && isRegularFile(join(abs, "package.json"))) found.add(rel);
-			return;
-		}
-		const [seg, ...rest] = segs;
-		const step = (name, nextSegs) =>
-			visit(
-				join(abs, name),
-				rel ? `${rel}/${name}` : name,
-				nextSegs,
-				depth + 1,
-			);
-		if (seg === "**") {
-			visit(abs, rel, rest, depth);
-			for (const name of childDirs(abs)) step(name, segs);
-		} else if (seg.includes("*")) {
-			const re = new RegExp(
-				`^${seg
-					.split("*")
-					.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-					.join("[^/]*")}$`,
-			);
-			for (const name of childDirs(abs)) if (re.test(name)) step(name, rest);
-		} else if (seg !== "." && isRealDir(join(abs, seg))) {
-			step(seg, rest);
-		}
-	};
-	for (const p of patterns) visit(root, "", p.split("/"), 0);
-	return [...found].sort();
+	let budget = AUDIT_VISIT_BUDGET;
+	let limited = false;
+	for (const segs of patterns) {
+		const seen = new Set();
+		const visit = (abs, rel, at, depth) => {
+			if (depth > AUDIT_MAX_DEPTH) return;
+			const key = `${at}/${rel}`;
+			if (seen.has(key)) return;
+			seen.add(key);
+			if (found.size >= AUDIT_MAX_WORKSPACES || budget <= 0) {
+				limited = true;
+				return;
+			}
+			budget--;
+			if (at === segs.length) {
+				if (rel && isRegularFile(join(abs, "package.json"))) found.add(rel);
+				return;
+			}
+			const seg = segs[at];
+			const step = (name, next) =>
+				visit(join(abs, name), rel ? `${rel}/${name}` : name, next, depth + 1);
+			if (seg === "**") {
+				visit(abs, rel, at + 1, depth);
+				for (const name of childDirs(abs)) step(name, at);
+			} else if (seg.includes("*")) {
+				for (const name of childDirs(abs)) {
+					if (matchStar(seg, name)) step(name, at + 1);
+				}
+			} else if (isRealDir(join(abs, seg))) {
+				step(seg, at + 1);
+			}
+		};
+		visit(root, "", 0, 0);
+	}
+	return { dirs: [...found].sort(), limited };
 }
 
-/**
- * Build the isolated audit directory for `manager` ("npm" | "yarn" | "pnpm").
- * Returns its path, or null when there is nothing safe to audit (unknown
- * manager, lockfile missing or not a regular file). The caller removes it.
- */
-export function prepareAuditDir(root, manager) {
-	const lockName = AUDIT_LOCKFILES[manager];
-	if (!lockName) return null;
-	const lock = join(root, lockName);
-	if (!isRegularFile(lock)) return null;
-	const dir = mkdtempSync(join(tmpdir(), "badi-audit-"));
+/** package.json as an object; null unless it is a regular file holding one. */
+function readManifest(file) {
+	const data = readRegularFile(file, AUDIT_MAX_MANIFEST_BYTES);
+	if (!data) return null;
 	try {
-		copyFileSync(lock, join(dir, lockName));
-		const rootManifest = readReducedManifest(join(root, "package.json"));
-		const manifest = rootManifest?.reduced ?? {
-			name: "audit-target",
-			version: "0.0.0",
-			private: true,
-		};
-		if (rootManifest) {
-			const workspaces = [];
-			const patterns = workspacePatterns(rootManifest.pkg);
-			for (const rel of patterns.length
-				? expandWorkspaceDirs(root, patterns)
-				: []) {
-				const child = readReducedManifest(join(root, rel, "package.json"));
-				if (!child) continue;
-				mkdirSync(join(dir, rel), { recursive: true });
-				writeFileSync(
-					join(dir, rel, "package.json"),
-					`${JSON.stringify(child.reduced)}\n`,
-				);
-				workspaces.push(rel);
-			}
-			if (workspaces.length) manifest.workspaces = workspaces;
-			const resolutions = stringMap(rootManifest.pkg.resolutions);
-			if (resolutions) manifest.resolutions = resolutions;
-		}
-		writeFileSync(join(dir, "package.json"), `${JSON.stringify(manifest)}\n`);
-
-		const npmrc = join(root, ".npmrc");
-		if (isRegularFile(npmrc) && statSync(npmrc).size <= 64 * 1024) {
-			const kept = readFileSync(npmrc, "utf-8")
-				.split(/\r?\n/)
-				.filter((line) => NPMRC_KEEP.test(line));
-			if (kept.length) {
-				writeFileSync(join(dir, ".npmrc"), `${kept.join("\n")}\n`, {
-					mode: 0o600,
-				});
-			}
-		}
-		return dir;
+		const pkg = JSON.parse(data.toString("utf-8").replace(/^\uFEFF/, ""));
+		return pkg && typeof pkg === "object" && !Array.isArray(pkg) ? pkg : null;
 	} catch {
-		try {
-			rmSync(dir, { recursive: true, force: true });
-		} catch {
-			/* no-op */
-		}
 		return null;
 	}
 }
 
 /**
- * Run `<manager> audit --json` against an isolated copy of the project's
- * dependency data. Returns the raw stdout, or null when no audit was run.
- * A non-zero exit is the normal outcome when findings exist — the report is
- * still on stdout, so it is read from the thrown error as well.
+ * A manifest cut down to identity and dependency maps. `keep(name, spec)`
+ * decides each entry; `dropped` counts the ones it turned away.
  */
-export function runIsolatedAudit(root, manager, timeoutMs = 25_000) {
-	const dir = prepareAuditDir(root, manager);
-	if (!dir) return null;
-	try {
-		return execSync(`${manager} audit --json`, {
-			cwd: dir,
-			encoding: "utf-8",
-			stdio: ["ignore", "pipe", "ignore"],
-			timeout: timeoutMs,
-			maxBuffer: 64 * 1024 * 1024,
-			env: { ...process.env, YARN_IGNORE_PATH: "1" },
-		});
-	} catch (e) {
-		return typeof e?.stdout === "string" ? e.stdout : "";
-	} finally {
-		try {
-			rmSync(dir, { recursive: true, force: true });
-		} catch {
-			/* no-op */
+function reduceManifest(pkg, name, fields, keep) {
+	const reduced = {
+		name,
+		version:
+			typeof pkg.version === "string" && pkg.version ? pkg.version : "0.0.0",
+		private: true,
+	};
+	let dropped = 0;
+	for (const field of fields) {
+		const map = stringMap(pkg[field]);
+		if (!map) continue;
+		const kept = {};
+		for (const [dep, spec] of Object.entries(map)) {
+			if (keep(dep, spec)) kept[dep] = spec;
+			else dropped++;
 		}
+		if (Object.keys(kept).length) reduced[field] = kept;
+	}
+	return { reduced, dropped };
+}
+
+function uniqueName(stem, used) {
+	let name = stem;
+	for (let n = 2; used.has(name); n++) name = `${stem}-${n}`;
+	return name;
+}
+
+/**
+ * The workspace packages to copy: { rel, pkg, name }, plus `limited` when
+ * some had to be left out. Names are unique, because one repeated name makes
+ * the tool refuse the whole audit.
+ */
+function collectWorkspaces(root, rootPkg, manager) {
+	const patterns = workspacePatterns(rootPkg);
+	const expanded = expandWorkspaceDirs(root, patterns.include);
+	let limited = patterns.limited || expanded.limited;
+	const used = new Set();
+	const named = [];
+	const nameless = [];
+	for (const rel of expanded.dirs) {
+		const parts = rel.split("/");
+		if (patterns.exclude.some((segs) => matchSegments(segs, parts))) continue;
+		const pkg = readManifest(join(root, rel, "package.json"));
+		if (!pkg) continue;
+		const hasName = typeof pkg.name === "string" && pkg.name !== "";
+		// yarn classic leaves a workspace without a name or a version out of the
+		// project; copying it would audit dependencies the project does not have.
+		if (
+			manager === "yarn" &&
+			!(hasName && typeof pkg.version === "string" && pkg.version)
+		) {
+			continue;
+		}
+		if (!hasName) {
+			nameless.push({ rel, pkg, name: parts[parts.length - 1] });
+		} else if (used.has(pkg.name)) {
+			limited = true;
+		} else {
+			used.add(pkg.name);
+			named.push({ rel, pkg, name: pkg.name });
+		}
+	}
+	// npm names a nameless workspace after its directory. Declared names are
+	// settled first so a directory name never pushes a real one out.
+	for (const child of nameless) {
+		child.name = uniqueName(child.name, used);
+		used.add(child.name);
+	}
+	const children = [...named, ...nameless].sort((a, b) =>
+		a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0,
+	);
+	return { children, limited };
+}
+
+// Directories this process created and has not removed yet.
+const liveAuditDirs = new Set();
+let auditExitCleanupInstalled = false;
+
+function removeAuditDir(dir) {
+	liveAuditDirs.delete(dir);
+	try {
+		rmSync(dir, { recursive: true, force: true });
+	} catch {
+		/* no-op */
 	}
 }
 
-/** Critical/high counts from `<manager> audit --json` output. 0/0 if unparsable. */
-export function parseAuditCounts(manager, stdout) {
+function removeLiveAuditDirs() {
+	for (const dir of [...liveAuditDirs]) removeAuditDir(dir);
+}
+
+function auditNotReady(status, reason) {
+	return { status, reason, dir: null, partial: false };
+}
+
+/**
+ * Build the isolated audit directory for `manager` ("npm" | "yarn" | "pnpm").
+ *
+ * Returns { status, reason, dir, partial }:
+ *   "ready"    `dir` exists and the caller removes it (it is also removed
+ *              when the process exits). `partial` is true when something the
+ *              tool would have counted was left out; `reason` then says what.
+ *   "skipped"  the project cannot be audited this way; `reason` says why.
+ *   "failed"   the copy could not be made.
+ *
+ * Everything is read and decided before the directory is created, so a
+ * process stopped during the (bounded) workspace expansion leaves nothing.
+ */
+export function prepareAuditDir(root, manager) {
+	const lockName = Object.hasOwn(AUDIT_LOCKFILES, manager)
+		? AUDIT_LOCKFILES[manager]
+		: null;
+	if (!lockName) return auditNotReady("failed", "unknown package manager");
+	const lock = readAuditLock(root, lockName);
+	if (lock.reason) return auditNotReady("skipped", lock.reason);
+
+	let lockKeys = null;
+	if (manager === "yarn") {
+		const text = lock.bytes.toString("utf-8");
+		if (!isYarnV1Lock(text)) {
+			return auditNotReady(
+				"skipped",
+				"yarn.lock is not a yarn v1 lockfile, the only kind `yarn audit` reads; " +
+					"run `yarn npm audit` in the project yourself",
+			);
+		}
+		lockKeys = yarnLockKeys(text);
+	}
+
+	const registryReason = projectRegistryReason(root, manager);
+	if (registryReason) return auditNotReady("skipped", registryReason);
+
+	const rootPkg = readManifest(join(root, "package.json"));
+	if (!rootPkg && manager === "yarn") {
+		// npm and pnpm audit what the lockfile lists. yarn audits what the
+		// manifest asks for, so without one it would report a clean nothing.
+		return auditNotReady(
+			"skipped",
+			"package.json is missing or not a regular file, and yarn audits what the manifest asks for",
+		);
+	}
+
+	const { children, limited } = rootPkg
+		? collectWorkspaces(root, rootPkg, manager)
+		: { children: [], limited: false };
+
+	// yarn classic resolves from the lockfile only when every pattern in the
+	// manifests is one of its keys. Anything else is resolved live: registry
+	// lookups, tarball URLs, `git ls-remote` against a host the project names.
+	// A local path is read from disk even when it is a key, and it can point
+	// anywhere on the machine, so it never stays. A sibling workspace is the
+	// one legitimate unpinned entry (yarn links it locally), and dropping it
+	// would change the counts, so it stays when its spec cannot name a host.
+	// yarn never installs peer dependencies.
+	const siblings = new Set(children.map((child) => child.name));
+	const forYarn = manager === "yarn";
+	const fields = forYarn
+		? AUDIT_DEP_FIELDS.filter((field) => field !== "peerDependencies")
+		: AUDIT_DEP_FIELDS;
+	const keep = forYarn
+		? (dep, spec) =>
+				!isLocalPathSpec(spec) &&
+				(lockKeys.has(`${dep}@${spec}`) ||
+					(siblings.has(dep) && isRegistrySpec(spec)))
+		: () => true;
+
+	const rootName =
+		typeof rootPkg?.name === "string" && rootPkg.name
+			? rootPkg.name
+			: "audit-target";
+	const main = reduceManifest(rootPkg ?? {}, rootName, fields, keep);
+	let dropped = main.dropped;
+	const files = [];
+	for (const child of children) {
+		const part = reduceManifest(child.pkg, child.name, fields, keep);
+		dropped += part.dropped;
+		files.push([child.rel, part.reduced]);
+	}
+	if (children.length) {
+		main.reduced.workspaces = children.map((child) => child.rel);
+	}
+	let droppedResolutions = 0;
+	if (forYarn) {
+		const kept = {};
+		for (const [key, value] of Object.entries(
+			stringMap(rootPkg.resolutions) ?? {},
+		)) {
+			if (isRegistrySpec(value)) kept[key] = value;
+			else droppedResolutions++;
+		}
+		if (Object.keys(kept).length) main.reduced.resolutions = kept;
+	}
+
+	// Only yarn's counts depend on the manifests, so only there does a missing
+	// piece make the result partial.
+	const notes = [];
+	if (dropped) {
+		notes.push(
+			`${dropped} dependency ${dropped === 1 ? "entry" : "entries"} yarn cannot resolve from yarn.lock alone`,
+		);
+	}
+	if (droppedResolutions) {
+		notes.push(
+			`${droppedResolutions} resolution${droppedResolutions === 1 ? "" : "s"} that name a URL or path`,
+		);
+	}
+	if (forYarn && limited) notes.push("some workspace packages");
+
+	let dir = null;
 	try {
-		let counts;
-		if (manager === "yarn") {
-			// JSON lines; the summary is the last one.
-			const lines = String(stdout || "")
-				.split("\n")
-				.filter(Boolean);
-			counts = JSON.parse(lines[lines.length - 1] || "{}").data
-				?.vulnerabilities;
-		} else {
-			counts = JSON.parse(stdout || "{}").metadata?.vulnerabilities;
+		dir = mkdtempSync(join(tmpdir(), "badi-audit-"));
+		liveAuditDirs.add(dir);
+		if (!auditExitCleanupInstalled) {
+			auditExitCleanupInstalled = true;
+			process.on("exit", removeLiveAuditDirs);
+		}
+		// The bytes that were inspected are the bytes the tool gets.
+		writeFileSync(join(dir, lockName), lock.bytes);
+		writeFileSync(
+			join(dir, "package.json"),
+			`${JSON.stringify(main.reduced)}\n`,
+		);
+		if (manager === "pnpm") {
+			// Makes this directory the workspace root. Without it pnpm searches
+			// the parents, and the parent is a temp directory other accounts may
+			// be able to write a pnpm-workspace.yaml and a pnpmfile into.
+			writeFileSync(join(dir, "pnpm-workspace.yaml"), "packages: []\n");
+		}
+		for (const [rel, reduced] of files) {
+			mkdirSync(join(dir, rel), { recursive: true });
+			writeFileSync(
+				join(dir, rel, "package.json"),
+				`${JSON.stringify(reduced)}\n`,
+			);
 		}
 		return {
-			critical: Number(counts?.critical) || 0,
-			high: Number(counts?.high) || 0,
+			status: "ready",
+			reason: notes.length ? `left out: ${notes.join(", ")}` : "",
+			dir,
+			partial: notes.length > 0,
 		};
-	} catch {
-		return { critical: 0, high: 0 };
+	} catch (e) {
+		if (dir) removeAuditDir(dir);
+		return auditNotReady(
+			"failed",
+			`the isolated copy could not be written (${e?.code || "error"})`,
+		);
 	}
+}
+
+/**
+ * Critical/high counts from `<manager> audit --json` output, or null when the
+ * output holds no vulnerability count object (an error report, a timeout, a
+ * proxy's HTML). Null is not zero: no report says nothing about the project.
+ */
+export function parseAuditCounts(manager, stdout) {
+	const text = String(stdout || "");
+	let counts = null;
+	try {
+		if (manager === "yarn") {
+			// JSON lines; the summary is the last one of its type.
+			const lines = text.split("\n");
+			for (let i = lines.length - 1; i >= 0 && !counts; i--) {
+				if (!lines[i].includes('"auditSummary"')) continue;
+				counts = JSON.parse(lines[i]).data?.vulnerabilities ?? null;
+			}
+		} else {
+			counts = JSON.parse(text).metadata?.vulnerabilities ?? null;
+		}
+	} catch {
+		return null;
+	}
+	if (!counts || typeof counts !== "object") return null;
+	const critical = counts.critical;
+	const high = counts.high;
+	if (
+		!Number.isInteger(critical) ||
+		!Number.isInteger(high) ||
+		critical < 0 ||
+		high < 0
+	) {
+		return null;
+	}
+	return { critical, high };
+}
+
+/**
+ * The tool's own account of why it produced no report, or "". First line
+ * only: what follows is a stack trace.
+ */
+function auditErrorSummary(stdout, stderr) {
+	const firstLine = (text) => cleanAuditText(text.split("\n")[0], 200);
+	for (const text of [stdout, stderr]) {
+		if (!text) continue;
+		try {
+			// npm and pnpm: one document with an `error` object.
+			const error = JSON.parse(text)?.error;
+			if (error && typeof error === "object") {
+				const parts = [error.code, error.summary || error.message]
+					.filter((part) => typeof part === "string" && part)
+					.map(firstLine);
+				if (parts.length) return parts.join(": ");
+			}
+		} catch {
+			/* not one document: try yarn's JSON lines */
+		}
+		for (const line of text.split("\n")) {
+			if (!line.startsWith('{"type":"error"')) continue;
+			try {
+				const data = JSON.parse(line).data;
+				if (typeof data === "string" && data) return firstLine(data);
+			} catch {
+				/* keep looking */
+			}
+		}
+	}
+	return "";
+}
+
+function auditEnv(manager) {
+	const env = {
+		...process.env,
+		// yarn: do not hand over to the script a .yarnrc `yarn-path` names.
+		YARN_IGNORE_PATH: "1",
+		// corepack: do not obey a `packageManager` field found in a parent of
+		// the temp directory.
+		COREPACK_ENABLE_PROJECT_SPEC: "0",
+	};
+	// pnpm only. npm warns about env config keys it does not know and says it
+	// will reject them in a later major, so it must never see this one.
+	if (manager === "pnpm") env.npm_config_ignore_pnpmfile = "true";
+	return env;
+}
+
+function auditResult(status, reason, counts = null, partial = false) {
+	return {
+		status,
+		reason: cleanAuditText(reason),
+		critical: counts ? counts.critical : null,
+		high: counts ? counts.high : null,
+		partial,
+	};
+}
+
+/**
+ * Run `<manager> audit --json` against an isolated copy of the project's
+ * dependency data. Always returns { status, reason, critical, high, partial }:
+ *   "ran"      the tool produced a report; critical/high are its counts.
+ *              `partial` (with `reason`) when part of the project was left out.
+ *   "skipped"  decided without starting the tool; `reason` says why.
+ *   "failed"   the tool was started, or should have been, and gave no report.
+ * critical/high are null unless the status is "ran": a run without a report
+ * must never read as a clean one.
+ *
+ * A non-zero exit is the normal outcome when findings exist; the report is
+ * still on stdout, so it is read from the thrown error as well.
+ */
+export function runIsolatedAudit(root, manager, timeoutMs = 25_000) {
+	const prep = prepareAuditDir(root, manager);
+	if (prep.status !== "ready") return auditResult(prep.status, prep.reason);
+	if (!commandAvailable(manager)) {
+		removeAuditDir(prep.dir);
+		return auditResult("failed", `${manager} was not found on PATH`);
+	}
+	// A signal handler cannot run while execSync blocks. Registering one still
+	// matters: it replaces the default action (die at once, directory left
+	// behind) so the `finally` below gets to run once the tool has returned.
+	const onSignal = (signal) => {
+		removeLiveAuditDirs();
+		process.exit(signal === "SIGINT" ? 130 : 143);
+	};
+	process.on("SIGTERM", onSignal);
+	process.on("SIGINT", onSignal);
+	let stdout = "";
+	let stderr = "";
+	let failure = "";
+	try {
+		stdout = execSync(`${manager} audit --json`, {
+			cwd: prep.dir,
+			encoding: "utf-8",
+			stdio: ["ignore", "pipe", "pipe"],
+			timeout: timeoutMs,
+			maxBuffer: 64 * 1024 * 1024,
+			env: auditEnv(manager),
+		});
+	} catch (e) {
+		stdout = typeof e?.stdout === "string" ? e.stdout : "";
+		stderr = typeof e?.stderr === "string" ? e.stderr : "";
+		if (e?.code === "ETIMEDOUT") {
+			failure = `${manager} audit timed out after ${Math.round(timeoutMs / 1000)} s`;
+		} else if (e?.code === "ENOBUFS") {
+			failure = `${manager} audit printed more than 64 MiB`;
+		} else if (e?.signal) {
+			failure = `${manager} audit was interrupted (${e.signal})`;
+		}
+	} finally {
+		removeAuditDir(prep.dir);
+		process.off("SIGTERM", onSignal);
+		process.off("SIGINT", onSignal);
+	}
+	const counts = parseAuditCounts(manager, stdout);
+	if (!counts) {
+		return auditResult(
+			"failed",
+			failure || auditErrorSummary(stdout, stderr) || "no parsable report",
+		);
+	}
+	return auditResult("ran", prep.reason, counts, prep.partial);
+}
+
+/** How both callers word an audit that produced no report. */
+export function auditNotRunText(result) {
+	return `not run: ${result?.reason || "no reason given"}`;
 }
 
 // ─── Plan approvals ───
@@ -663,91 +1261,160 @@ export function parseAuditCounts(manager, stdout) {
 // so the approval has to be something a repository cannot grant itself. The
 // marker next to the plan (.claude/plans/<slug>.approved) is a file anyone
 // can commit. The record that counts lives in the user's config directory and
-// is bound to the plan's real path and its content: a plan that arrived with a
-// clone, or that changed after it was approved, is not approved here.
+// is bound to the project the plan sits in and to the plan's content: a plan
+// that arrived with a clone, or that changed after it was approved, is not
+// approved here.
+//
+// Two rules keep that binding intact when the repository ships symlinks:
+//   - The plan is read once. The bytes that were hashed are the bytes that
+//     get used; a second read could land on a different file.
+//   - The record is keyed by the project root, not by where the plan path
+//     resolves. Everything below the root is repository content, and Node's
+//     own realpath does not always agree with the kernel about where a link
+//     there leads.
 
 export const PLAN_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-function planApprovalsFile() {
-	return join(configDir("badi"), "plan-approvals.json");
-}
-
-function readPlanApprovals() {
+/** Where the OS says a path is; the path as given when it cannot say. */
+function nativeRealpath(path) {
+	const abs = resolve(path);
 	try {
-		const data = JSON.parse(readFileSync(planApprovalsFile(), "utf-8"));
-		return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+		return realpathSync.native(abs);
 	} catch {
-		return {};
+		return abs;
 	}
 }
 
-function writePlanApprovals(data) {
-	const file = planApprovalsFile();
-	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+/**
+ * Identity of an approval: the project root plus the plan's file name.
+ * `mdPath` is <root>/.claude/plans/<slug>.md. The two levels between the plan
+ * and the root are stepped over lexically, so a linked `.claude` or
+ * `.claude/plans` cannot move the identity into another project.
+ */
+function planKey(mdPath) {
+	const abs = resolve(mdPath);
+	const root = nativeRealpath(resolve(dirname(abs), "..", ".."));
+	return join(root, ".claude", "plans", basename(abs));
 }
 
-/** Identity of a plan file: its real path. null unless it is a regular file. */
-function planKey(mdPath) {
+function sha256Hex(data) {
+	return createHash("sha256").update(data).digest("hex");
+}
+
+// One file per approval: approving, denying or resetting one plan never
+// rewrites the record of another, so runs that overlap cannot lose each
+// other's work and a damaged file costs one approval, not all of them.
+function planRecordFile(key) {
+	return join(configDir("badi"), "plan-approvals", `${sha256Hex(key)}.json`);
+}
+
+function readPlanRecord(key) {
 	try {
-		if (!lstatSync(mdPath).isFile()) return null;
-		return realpathSync(mdPath);
+		const record = JSON.parse(readFileSync(planRecordFile(key), "utf-8"));
+		return typeof record?.sha256 === "string" ? record : null;
 	} catch {
 		return null;
 	}
 }
 
-/** Same identity for a plan file that may already be gone (deny / reset). */
-function planKeyLoose(mdPath) {
-	const key = planKey(mdPath);
-	if (key) return key;
+function writePlanRecord(key, record) {
+	const file = planRecordFile(key);
+	mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+	const body = `${JSON.stringify(record, null, 2)}\n`;
+	// Renamed into place, so a reader sees the old record or the new one and
+	// never half of either.
+	const tmp = `${file}.${process.pid}.tmp`;
 	try {
-		return join(realpathSync(dirname(mdPath)), basename(mdPath));
-	} catch {
-		return resolve(mdPath);
+		writeFileSync(tmp, body, { mode: 0o600 });
+		renameSync(tmp, file);
+	} catch (e) {
+		try {
+			rmSync(tmp, { force: true });
+		} catch {}
+		// Windows refuses to rename over a file another process has open.
+		if (e?.code !== "EPERM" && e?.code !== "EBUSY") throw e;
+		writeFileSync(file, body, { mode: 0o600 });
 	}
 }
 
-function planDigest(file) {
-	return createHash("sha256").update(readFileSync(file)).digest("hex");
+/** The plan's bytes, read once. null unless the plan is a regular file. */
+function readPlanBytes(mdPath) {
+	try {
+		// A link would let the repository choose which file is read, and a
+		// pipe or device would hang the hook.
+		if (!lstatSync(mdPath).isFile()) return null;
+		return readFileSync(mdPath);
+	} catch {
+		return null;
+	}
 }
 
 /**
- * Local approval state of a plan file:
+ * Read a plan and say whether the user approved exactly these bytes:
  *   "valid"   approved on this machine and unchanged since
  *   "stale"   approved on this machine, content changed afterwards
  *   "missing" never approved here, or not a regular file
+ * `content` (only when valid) is decoded from the bytes that were checked.
+ * A caller that acts on the plan must use it and must not read the file again.
  */
+export function readApprovedPlan(mdPath) {
+	// Record first: a plan that was never approved here is not opened at all,
+	// however large the file the repository put there.
+	const record = readPlanRecord(planKey(mdPath));
+	if (!record) return { state: "missing" };
+	const bytes = readPlanBytes(mdPath);
+	if (!bytes) return { state: "missing" };
+	if (record.sha256 !== sha256Hex(bytes)) return { state: "stale" };
+	return {
+		state: "valid",
+		content: bytes.toString("utf-8"),
+		approvedAt:
+			typeof record.approvedAt === "string" ? record.approvedAt : null,
+	};
+}
+
+/** Approval state alone, for callers that only report it. */
 export function planApprovalState(mdPath) {
-	const key = planKey(mdPath);
-	if (!key) return { state: "missing" };
-	const record = readPlanApprovals()[key];
-	if (!record || typeof record.sha256 !== "string") return { state: "missing" };
-	try {
-		return record.sha256 === planDigest(key)
-			? { state: "valid", approvedAt: record.approvedAt || null }
-			: { state: "stale" };
-	} catch {
-		return { state: "missing" };
-	}
+	const { state, approvedAt } = readApprovedPlan(mdPath);
+	return state === "valid" ? { state, approvedAt } : { state };
 }
 
-/** Record the user's approval of the plan as it is right now. */
+/**
+ * Record the user's approval of the plan as it is right now. Returns what was
+ * approved ({ sha256, size, content, approvedAt }) so the caller can show it,
+ * or null when there is no regular plan file to approve.
+ */
 export function recordPlanApproval(mdPath) {
+	const bytes = readPlanBytes(mdPath);
+	if (!bytes) return null;
 	const key = planKey(mdPath);
-	if (!key) return false;
-	const data = readPlanApprovals();
-	data[key] = { sha256: planDigest(key), approvedAt: isoTimestamp() };
-	writePlanApprovals(data);
-	return true;
+	const record = {
+		// Not read back: the file name is a hash, and this tells a person
+		// looking into the directory which plan a record belongs to.
+		plan: key,
+		sha256: sha256Hex(bytes),
+		approvedAt: isoTimestamp(),
+	};
+	writePlanRecord(key, record);
+	return {
+		sha256: record.sha256,
+		size: bytes.length,
+		content: bytes.toString("utf-8"),
+		approvedAt: record.approvedAt,
+	};
 }
 
-/** Forget the approval (deny / reset). */
+/**
+ * Forget the approval (deny / reset). The plan file may already be gone.
+ * Returns whether there was a record; throws when one exists and cannot be
+ * removed, because the plan then still counts as approved.
+ */
 export function removePlanApproval(mdPath) {
-	const data = readPlanApprovals();
-	const key = planKeyLoose(mdPath);
-	if (!(key in data)) return false;
-	delete data[key];
-	writePlanApprovals(data);
-	return true;
+	try {
+		unlinkSync(planRecordFile(planKey(mdPath)));
+		return true;
+	} catch (e) {
+		if (e?.code === "ENOENT") return false;
+		throw e;
+	}
 }

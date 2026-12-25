@@ -617,6 +617,12 @@ describe("hooks-node: pre-compact + post-compact roundtrip", () => {
 		assert.equal(post.status, 0);
 		assert.ok(!existsSync(marker));
 		assert.match(post.stdout, /Resuming after compaction/);
+		// The hook is wired to SessionStart; answering for another event is
+		// the defect the event-name argument was added to fix.
+		assert.equal(
+			JSON.parse(post.stdout.trim()).hookSpecificOutput.hookEventName,
+			"SessionStart",
+		);
 	});
 
 	it("post-compact passes when there is no marker", () => {
