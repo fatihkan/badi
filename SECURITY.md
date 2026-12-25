@@ -4,8 +4,8 @@
 
 | Version | Support |
 |---------|---------|
-| 1.38.x | Active |
-| < 1.38 | Unsupported |
+| 1.39.x | Active |
+| < 1.39 | Unsupported |
 
 ## Security Features
 
