@@ -4,8 +4,10 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -25,6 +27,8 @@ import {
 } from "../lib/watchers/index.js";
 import {
 	parseFrontmatter,
+	REPORT_DIR,
+	resolveReportPath,
 	validateWatcher,
 	WatcherError,
 } from "../lib/watchers/parse.js";
@@ -153,6 +157,43 @@ body`;
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	// report_to arrives with the watcher file, which can come from a cloned
+	// repository. It is written to and appended to, so it must not be able to
+	// name anything but a report.
+	const base = { name: "rt", watch: [{ type: "git", pattern: "x" }] };
+
+	it("validateWatcher: report_to defaults into the reports directory", () => {
+		assert.equal(validateWatcher(base).reportTo, `${REPORT_DIR}/rt.md`);
+	});
+
+	it("validateWatcher: report_to may use a subdirectory of the reports directory", () => {
+		const w = validateWatcher({
+			...base,
+			report_to: `${REPORT_DIR}/team/rt.md`,
+		});
+		assert.equal(w.reportTo, `${REPORT_DIR}/team/rt.md`);
+	});
+
+	for (const bad of [
+		"../../.profile",
+		"/tmp/rt.md",
+		"CLAUDE.md",
+		".git/hooks/pre-commit",
+		".claude/hooks/guard-bash.mjs",
+		".claude/agents/auditor.md",
+		`${REPORT_DIR}/../../../CLAUDE.md`,
+		`${REPORT_DIR}/rt.sh`,
+		`${REPORT_DIR}/rt`,
+		REPORT_DIR,
+	]) {
+		it(`validateWatcher: report_to '${bad}' is rejected`, () => {
+			assert.throws(
+				() => validateWatcher({ ...base, report_to: bad }),
+				(e) => e instanceof WatcherError && /report_to/.test(e.message),
+			);
+		});
+	}
 });
 
 describe("watcher types", () => {
@@ -419,6 +460,66 @@ describe("runWatcher end-to-end", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	// A repository can commit a symlink, so the lexical check alone is not
+	// enough: the reports directory (or the report itself) may point elsewhere.
+	const noSymlinks = process.platform === "win32";
+
+	it("refuses to write a report through a symlinked reports directory", {
+		skip: noSymlinks,
+	}, async () => {
+		const dir = mkTmp();
+		const outside = mkTmp();
+		try {
+			const p = writeWatcher(
+				dir,
+				"esc",
+				'name: esc\nevery: 15m\nwatch:\n  - type: shell\n    command: "true"',
+			);
+			mkdirSync(join(dir, ".claude", "workspace"), { recursive: true });
+			symlinkSync(outside, join(dir, ...REPORT_DIR.split("/")));
+			await assert.rejects(
+				() => runWatcher(p, { cwd: dir }),
+				(e) => e instanceof WatcherError && /symlink/.test(e.message),
+			);
+			assert.deepEqual(readdirSync(outside), []);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+			rmSync(outside, { recursive: true, force: true });
+		}
+	});
+
+	it("refuses a report path that is a symlink out of the reports directory", {
+		skip: noSymlinks,
+	}, () => {
+		const dir = mkTmp();
+		const outside = mkTmp();
+		try {
+			const reports = join(dir, ...REPORT_DIR.split("/"));
+			mkdirSync(reports, { recursive: true });
+			// existing target
+			writeFileSync(join(outside, "target.md"), "keep\n");
+			symlinkSync(join(outside, "target.md"), join(reports, "a.md"));
+			// dangling target: writing through it would create the file
+			symlinkSync(join(outside, "new.md"), join(reports, "b.md"));
+			for (const name of ["a.md", "b.md"]) {
+				assert.throws(
+					() => resolveReportPath(dir, `${REPORT_DIR}/${name}`),
+					(e) => e instanceof WatcherError && /symlink/.test(e.message),
+				);
+			}
+			assert.equal(readFileSync(join(outside, "target.md"), "utf-8"), "keep\n");
+			assert.equal(existsSync(join(outside, "new.md")), false);
+			// a plain path in the same directory still resolves
+			assert.equal(
+				resolveReportPath(dir, `${REPORT_DIR}/ok.md`),
+				join(reports, "ok.md"),
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+			rmSync(outside, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("badi agent CLI", () => {
@@ -469,6 +570,38 @@ describe("badi agent CLI", () => {
 			{ cwd: dir, encoding: "utf-8" },
 		);
 		assert.match(out, /DRY-RUN/);
+	});
+
+	it("agent install refuses a shell watcher without --yes when there is no TTY", () => {
+		// project-health carries a shell check. stdio is piped, so stdin is not a
+		// TTY and there is nobody to answer the prompt.
+		const fakeHome = mkTmp();
+		// If the refusal ever regresses, the scheduler adapters must not reach
+		// the real launchd/cron/systemd from a test run: no scheduler binary is
+		// on this PATH and HOME points at a throwaway directory.
+		const env = {
+			...process.env,
+			HOME: fakeHome,
+			USERPROFILE: fakeHome,
+			PATH: fakeHome,
+			BADI_NO_UPDATE_NOTIFIER: "1",
+			BADI_TELEMETRY: "off",
+		};
+		let err = null;
+		try {
+			execFileSync(
+				process.execPath,
+				[CLI, "agent", "install", "project-health"],
+				{ cwd: dir, stdio: "pipe", encoding: "utf-8", env },
+			);
+		} catch (e) {
+			err = e;
+		} finally {
+			rmSync(fakeHome, { recursive: true, force: true });
+		}
+		assert.ok(err, "install must not succeed");
+		assert.equal(err.status, 1);
+		assert.match(err.stderr, /--yes/);
 	});
 
 	it("agent install gives a clean error for an unknown watcher", () => {
