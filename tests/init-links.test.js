@@ -198,6 +198,103 @@ for (const args of COMMANDS) {
 	});
 }
 
+describe("badi init and update: a linked .claude or .claude/hooks", {
+	skip: !POSIX && "symbolic links need a privilege on Windows",
+}, () => {
+	for (const harness of ["claude", "qwen"]) {
+		for (const command of ["init", "update"]) {
+			for (const flags of [[], ["--force"], ["--dry-run"]]) {
+				const args = [command, "--harness", harness, ...flags];
+				for (const at of [".claude", ".claude/hooks"]) {
+					it(`${args.join(" ")}: ${at}, dangling, outside or inside`, () => {
+						for (const to of ["gone", "outside", "inside"]) {
+							const s = sandbox();
+							const inside = join(s.project, "src");
+							mkdirSync(inside);
+							if (at !== ".claude") mkdirSync(s.dot);
+							symlinkSync(
+								{ gone: join(s.outside, "gone"), outside: s.outside, inside }[
+									to
+								],
+								join(s.project, ...at.split("/")),
+							);
+							const before = snapshot(s.project);
+
+							const r = badi(s, ...args);
+
+							assert.equal(r.status, 1, r.out);
+							assert.ok(
+								r.out.includes(
+									`Error: ${at} is a symbolic link; badi does not follow links inside a project. Nothing was copied into .claude/`,
+								),
+								r.out,
+							);
+							assert.doesNotMatch(r.out, /ENOENT|Done!|Update complete/);
+							assert.deepEqual(readdirSync(s.outside), []);
+							assert.deepEqual(snapshot(s.project), before);
+						}
+					});
+				}
+			}
+		}
+	}
+});
+
+describe("several harnesses, one of them refuses", () => {
+	const line = (out, label) =>
+		out.match(new RegExp(`^${label}: +(.*)$`, "m"))?.[1];
+
+	for (const command of ["init", "update"]) {
+		it(`${command} says which one, what is done and what was not started`, {
+			skip: !POSIX,
+		}, () => {
+			const s = sandbox();
+			symlinkSync(s.outside, join(s.project, ".cursor"));
+			const r = badi(s, command, "--harness", "claude,agents,cursor,gemini");
+			assert.equal(r.status, 1, r.out);
+			assert.equal(line(r.out, "Refused"), "Cursor");
+			assert.match(line(r.out, "Completed"), /^Claude Code, [^,]+$/);
+			assert.equal(line(r.out, "Not started"), "Gemini CLI");
+			assert.match(r.out, /Error: \.cursor is a symbolic link/);
+			assert.doesNotMatch(r.out, /Done!|Update complete/);
+			// What the summary says is what is there.
+			assert.ok(existsSync(join(s.dot, "settings.json")));
+			assert.ok(existsSync(join(s.project, "AGENTS.md")));
+			assert.equal(existsSync(join(s.project, "GEMINI.md")), false);
+			assert.deepEqual(readdirSync(s.outside), []);
+		});
+	}
+
+	it("the first one refuses: nothing is completed", { skip: !POSIX }, () => {
+		const s = sandbox();
+		symlinkSync(s.outside, s.dot);
+		const r = badi(s, "init", "--harness", "claude,gemini");
+		assert.equal(r.status, 1, r.out);
+		assert.equal(line(r.out, "Refused"), "Claude Code");
+		assert.equal(line(r.out, "Completed"), "none");
+		assert.equal(line(r.out, "Not started"), "Gemini CLI");
+	});
+
+	it("update names a harness that ran but stayed incomplete", () => {
+		const s = sandbox();
+		assert.equal(badi(s, "init", "--harness", "claude,gemini").status, 0);
+		writeFileSync(join(s.dot, "settings.json"), "not json");
+		const r = badi(s, "update", "--harness", "claude,gemini");
+		assert.equal(r.status, 1, r.out);
+		assert.equal(line(r.out, "Incomplete"), "Claude Code");
+		assert.equal(line(r.out, "Completed"), "Gemini CLI");
+		assert.match(r.out, /Update incomplete/);
+	});
+
+	it("a single harness gets no summary", { skip: !POSIX }, () => {
+		const s = sandbox();
+		symlinkSync(s.outside, s.dot);
+		const r = badi(s, "init", "--harness", "claude");
+		assert.equal(r.status, 1, r.out);
+		assert.doesNotMatch(r.out, /Refused:|Completed:/);
+	});
+});
+
 describe("badi init and update: other entries in the way", () => {
 	it("stops when a file is where a directory belongs", () => {
 		const s = sandbox();

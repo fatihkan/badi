@@ -28,8 +28,10 @@ import {
 	copyWithinProject,
 	listProjectDir,
 	ProjectFsError,
+	printable,
 	projectDir,
 	projectEntry,
+	readProjectBytes,
 	readProjectText,
 	removeProjectFile,
 	removeProjectTree,
@@ -91,6 +93,7 @@ const CALLS = {
 	removeProjectFile: (rel) => removeProjectFile(root, rel),
 	removeProjectTree: (rel) => removeProjectTree(root, rel),
 	readProjectText: (rel) => readProjectText(root, rel),
+	readProjectBytes: (rel) => readProjectBytes(root, rel),
 	listProjectDir: (rel) => listProjectDir(root, rel),
 };
 
@@ -493,4 +496,19 @@ describe("project-fs: toProjectRel", () => {
 		assert.throws(() => toProjectRel(root, "../outside"), fails("OUTSIDE"));
 		assert.throws(() => toProjectRel(root, `${root}-2/f`), fails("OUTSIDE"));
 	});
+});
+
+it("readProjectBytes gives every byte back; absent is null, a limit holds", () => {
+	const bytes = Buffer.from([0xff, 0x00, 0x0d, 0x0a, 0x80]);
+	writeFileSync(inRoot("raw"), bytes);
+	assert.deepEqual(readProjectBytes(root, "raw"), bytes);
+	assert.equal(readProjectBytes(root, "gone"), null);
+	assert.throws(
+		() => readProjectBytes(root, "raw", { maxBytes: 4 }),
+		fails("TOO_LARGE", "raw"),
+	);
+});
+
+it("printable escapes what a terminal would act on", () => {
+	assert.equal(printable("a\u001b[31m\nb"), "a\\u{1B}[31m\\u{A}b");
 });

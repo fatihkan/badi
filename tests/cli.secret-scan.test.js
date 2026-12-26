@@ -4,6 +4,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -501,19 +502,93 @@ describe("secret-scan: scope", () => {
 		const dirs = ["logs", "backups", "skills-vault", "commands-vault"];
 		for (const dir of dirs) leak(`.claude/${dir}/x.md`);
 		leak("node_modules/x/index.js");
-		leak(".claude/commands/env-check.md"); // a command badi ships
 		writeFileSync(join(TMP, "photo.png"), "");
 		const r = scan();
 		assert.equal(r.status, 0);
 		assert.deepEqual(r.files, []);
 		assert.equal(r.skipped.directories.length, 5);
-		assert.equal(r.skipped.badiCopies, 1);
 		assert.equal(r.skipped.otherTypes, 1);
 		const lines = runRaw(TMP).stdout.split("\n");
 		const notes = lines.filter((line) => line.startsWith("Not scanned:"));
 		assert.equal(notes.length, 1);
 		for (const dir of dirs) assert.ok(notes[0].includes(dir), dir);
 		assert.match(notes[0], /node_modules/);
+	});
+
+	// Files badi ships, as a project has them after init and skills add.
+	const SHIPPED = [
+		["commands", "env-check.md"],
+		["skills", "security-check/sc-secrets/SKILL.md"],
+		["skills", "security-check/sc-lang-typescript/SKILL.md"],
+	];
+	const shippedText = (kind, rel) =>
+		readFileSync(
+			join(import.meta.dirname, "..", ".claude", `${kind}-vault`, rel),
+			"utf-8",
+		);
+	const install = (kind, rel, text) => {
+		const file = join(TMP, ".claude", kind, rel);
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, text);
+		return `.claude/${kind}/${rel}`;
+	};
+
+	it("the examples in shipped commands and skills stay quiet", () => {
+		for (const [kind, rel] of SHIPPED) {
+			const text = shippedText(kind, rel);
+			// The scan does look at them: under another name they are reported.
+			assert.ok(scanContent(text, rel, PATTERNS).length > 0, rel);
+			for (const copy of [
+				text,
+				// an older version: other text around the examples
+				`# Older title\n\nA paragraph that is gone now.\n${text.slice(text.indexOf("\n"))}`,
+				text.replace(/\r?\n/g, "\r\n"),
+			]) {
+				install(kind, rel, copy);
+				const r = scan();
+				assert.deepEqual(r.files, [], rel);
+				assert.equal(r.status, 0);
+			}
+		}
+		assert.match(runRaw(TMP).stdout, /example values left out/);
+	});
+
+	it("a key added to a shipped command or skill is reported", () => {
+		for (const [kind, rel] of SHIPPED) {
+			cleanTmp();
+			const text = shippedText(kind, rel);
+			const path = install(
+				kind,
+				rel,
+				`${text}\nkey: ${SAMPLES["aws-access-key"]}\n`,
+			);
+			const r = scan();
+			assert.deepEqual(r.files, [path]);
+			assert.equal(r.status, 1);
+		}
+	});
+
+	it("a private key is reported although an example starts the same way", () => {
+		const [kind, rel] = SHIPPED[1];
+		const text = shippedText(kind, rel);
+		assert.ok(text.includes(SAMPLES["private-key"]));
+		const added = `${SAMPLES["private-key"]}\n${"A".repeat(64)}\n`;
+		for (const [copy, line] of [
+			[added + text, 1],
+			[`${text}\n${added}`, text.split("\n").length + 1],
+		]) {
+			install(kind, rel, copy);
+			const { findings } = JSON.parse(runRaw(TMP, "--format", "json").stdout);
+			assert.deepEqual(
+				findings.map((f) => [f.patternId, f.line]),
+				[["private-key", line]],
+			);
+		}
+	});
+
+	it("a shipped example in another file is reported", () => {
+		install("commands", "mine.md", shippedText("commands", "env-check.md"));
+		assert.equal(scan().status, 1);
 	});
 
 	it("a logs directory outside .claude is scanned", () => {

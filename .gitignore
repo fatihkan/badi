@@ -72,6 +72,7 @@ _bootstrap/badi-skills/.git/
 /VULN-FINDINGS.md
 /TRIAGE.json
 /TRIAGE.md
+/security-report/
 
 # Local-only analysis notes (never published). The rule does not affect a note
 # that is already tracked.

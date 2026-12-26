@@ -20,6 +20,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 } from "node:fs";
 import { basename, join } from "node:path";
 import {
@@ -71,6 +72,9 @@ if (existsSync(agentsDir)) {
 		if (!f.endsWith(".md")) continue;
 		const file = join(agentsDir, f);
 		try {
+			// A link to a device would be read without an end.
+			const st = statSync(file);
+			if (!st.isFile() || st.size > 4_000_000) continue;
 			const firstLine = readFileSync(file, "utf-8").split("\n")[0];
 			if (!firstLine.startsWith("---")) {
 				appendLog(

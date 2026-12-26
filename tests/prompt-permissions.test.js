@@ -104,6 +104,20 @@ describe("shipped prompts: procedures that need a yes", () => {
 			assert.match(text, /`\/ship`/);
 			assert.doesNotMatch(text, /git push|npm publish|gh release create/);
 		});
+
+		it(`${name}/release.md asks before a tag, a release or a publish`, () => {
+			const text = read(join(dir, "release.md"));
+			const at = text.indexOf("### Step 6: Tag and Release (only on request)");
+			assert.ok(at > 0);
+			const outside = /git tag v|git push|npm publish|gh release create/;
+			assert.doesNotMatch(text.slice(0, at), outside);
+			const step = text.slice(at);
+			assert.match(step, /needs its own explicit yes/);
+			assert.match(step, /Ask, then wait for the answer/);
+			assert.match(step, /No answer\s+means no/);
+			for (const what of ["Tag", "Create the GitHub release", "Publish"])
+				assert.ok(step.includes(`**${what}**`), what);
+		});
 	}
 });
 

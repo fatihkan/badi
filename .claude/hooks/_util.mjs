@@ -71,8 +71,10 @@ export function isoTimestamp() {
 // calls (review finding #3).
 let _projectRootCache = null;
 
-// A hook must not wait for a git that hangs (a dead network disk, a lock).
-const GIT_TIMEOUT_MS = 1500;
+// A hook must not wait for a git that hangs (a dead network disk, a lock). Node
+// waits for a child to end after the signal of a timeout, so it has to be one
+// that the child cannot ignore. The hooks only ask git questions.
+const GIT_LIMIT = { timeout: 1500, killSignal: "SIGKILL" };
 
 /**
  * Detect the project root. git rev-parse --show-toplevel; falls back to cwd.
@@ -84,7 +86,7 @@ export function projectRoot() {
 		_projectRootCache = execFileSync("git", ["rev-parse", "--show-toplevel"], {
 			encoding: "utf-8",
 			stdio: ["ignore", "pipe", "ignore"],
-			timeout: GIT_TIMEOUT_MS,
+			...GIT_LIMIT,
 		}).trim();
 	} catch {
 		_projectRootCache = process.cwd();
@@ -106,7 +108,7 @@ export function gitOutput(dir, ...args) {
 		return execFileSync("git", args, {
 			encoding: "utf-8",
 			stdio: ["ignore", "pipe", "ignore"],
-			timeout: GIT_TIMEOUT_MS,
+			...GIT_LIMIT,
 			...(dir ? { cwd: dir } : {}),
 		}).trim();
 	} catch {
@@ -2392,7 +2394,7 @@ const AUDIT_PUBLIC_REGISTRIES = new Set([
  * Bytes of `file` when it is a regular file of at most `maxBytes`, else null.
  * lstat, never stat: a link is not followed, wherever it leads.
  */
-function readRegularFile(file, maxBytes) {
+export function readRegularFile(file, maxBytes) {
 	try {
 		const st = lstatSync(file);
 		if (!st.isFile() || st.size > maxBytes) return null;
@@ -3391,6 +3393,7 @@ export function runIsolatedAudit(root, manager, timeoutMs = 25_000) {
 			encoding: "utf-8",
 			stdio: ["ignore", "pipe", "pipe"],
 			timeout: Math.max(1, deadline - Date.now()),
+			killSignal: "SIGKILL", // execSync waits for a tool that ignores SIGTERM
 			maxBuffer: 64 * 1024 * 1024,
 			env,
 		});

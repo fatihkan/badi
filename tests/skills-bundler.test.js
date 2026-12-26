@@ -3,8 +3,10 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -246,6 +248,86 @@ describe("bundler: bundleSkills", () => {
 		mkdirSync(join(source, "no-skill-md"), { recursive: true });
 		const r = await bundleSkills({ source, target });
 		assert.equal(r.totalSkills, 2);
+	});
+});
+
+describe("bundler: links", { skip: process.platform === "win32" }, () => {
+	let project;
+	let outside;
+	beforeEach(() => {
+		project = join(tmpRoot, "project");
+		outside = join(tmpRoot, "outside");
+		mkdirSync(project);
+		mkdirSync(outside);
+		target = join(project, "badi-skills");
+		const dir = writeSkill("one", COMPLETE_SKILL);
+		mkdirSync(join(dir, "references", "deep"), { recursive: true });
+		writeFileSync(join(dir, "references", "deep", "doc.md"), "# extra");
+	});
+	const run = (opts) => bundleSkills({ source, target, project, ...opts });
+
+	it("writes a bundle inside the project, twice", async () => {
+		for (let i = 0; i < 2; i++) {
+			assert.equal((await run()).bundled.length, 1);
+			const one = join(target, "skills", "one");
+			assert.match(readFileSync(join(one, "SKILL.md"), "utf-8"), /Body/);
+			assert.equal(
+				readFileSync(join(one, "references", "deep", "doc.md"), "utf-8"),
+				"# extra",
+			);
+		}
+	});
+
+	for (const at of [
+		"badi-skills",
+		"badi-skills/skills",
+		"badi-skills/skills/one",
+		"badi-skills/skills/one/SKILL.md",
+		"badi-skills/skills/one/references",
+		"badi-skills/skills/one/references/deep/doc.md",
+		"badi-skills/skills/another/SKILL.md",
+	]) {
+		it(`refuses a link at ${at} before anything is written`, async () => {
+			writeSkill("a-first", COMPLETE_SKILL);
+			for (const dryRun of [false, true]) {
+				for (const to of [outside, join(outside, "gone")]) {
+					const link = join(project, ...at.split("/"));
+					mkdirSync(join(link, ".."), { recursive: true });
+					symlinkSync(to, link);
+					await assert.rejects(run({ dryRun }), { code: "LINK" });
+					assert.deepEqual(readdirSync(outside), []);
+					assert.equal(existsSync(join(target, "skills", "a-first")), false);
+					rmSync(link);
+				}
+			}
+		});
+	}
+
+	it("does not carry a linked file or directory into the bundle", async () => {
+		const secret = join(outside, "secret.md");
+		writeFileSync(secret, COMPLETE_SKILL);
+		mkdirSync(join(source, "two"));
+		symlinkSync(secret, join(source, "two", "SKILL.md"));
+		const three = writeSkill("three", COMPLETE_SKILL);
+		symlinkSync(outside, join(three, "references"));
+		const four = writeSkill("four", COMPLETE_SKILL);
+		mkdirSync(join(four, "references"));
+		symlinkSync(secret, join(four, "references", "doc.md"));
+		symlinkSync(outside, join(source, "five"));
+		// The same source inside the project and outside of it.
+		for (const root of [project, tmpRoot]) {
+			const r = await run({ project: root, target: join(root, "out") });
+			assert.deepEqual(
+				r.bundled.map((b) => b.name),
+				["one"],
+			);
+			assert.deepEqual(
+				r.skipped.map((s) => s.name),
+				["four", "three", "two"],
+			);
+			for (const s of r.skipped) assert.match(s.reason, /symbolic link/);
+			assert.deepEqual(readdirSync(join(root, "out", "skills")), ["one"]);
+		}
 	});
 });
 

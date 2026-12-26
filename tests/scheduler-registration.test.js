@@ -115,9 +115,29 @@ describe("launchd: replacing a loaded job", { skip: !process.getuid }, () => {
 		assert.equal(calls.filter((c) => c.includes("bootstrap")).length, 4);
 	});
 
+	it("a failure says that the earlier job is unloaded, and what loads it", () => {
+		const plist = join(home, files.launchd[0]);
+		mkdirSync(join(plist, ".."), { recursive: true });
+		writeFileSync(plist, "earlier");
+		const run = runner((args) => (args[0] === "bootstrap" ? 5 : 0));
+		assert.throws(
+			() => launchd.install(job(), { run, sleep }),
+			(e) => {
+				assert.match(e.message, /bootstrap failed \(exit 5: no luck\)/);
+				assert.match(e.message, /was unloaded and does not run now/);
+				assert.match(e.message, /badi agent install health$/);
+				return true;
+			},
+		);
+		assert.equal(readFileSync(plist, "utf-8"), "earlier");
+	});
+
 	it("does not retry when no job was loaded", () => {
 		const run = runner(() => 5);
-		assert.throws(() => launchd.install(job(), { run, sleep }));
+		assert.throws(
+			() => launchd.install(job(), { run, sleep }),
+			(e) => !e.message.includes("unloaded"),
+		);
 		assert.equal(calls.filter((c) => c.includes("bootstrap")).length, 1);
 	});
 });

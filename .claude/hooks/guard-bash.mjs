@@ -567,11 +567,23 @@ function isExample(name) {
 	return /^\.env(\.[\w-]+)+$/i.test(last);
 }
 
-/** `.env`, `.env.local`, `server.pem`, `id.key`, `db.secret`, … */
+/**
+ * An SSH private key under its usual name, or a .netrc: `id_ed25519`,
+ * `id_rsa_work`, `id_rsa.bak`, `id_rsa*`, `if=.netrc`. Not `id_rsa.pub`, and not
+ * other files whose name only starts that way (`id_rsa_notes.md`).
+ */
+const isPrivateKey = (text) =>
+	/(^|[\\/=:])(id_(rsa|dsa|ecdsa|ed25519)[\w-]*|[._]netrc)(\.(bak|backup|old|orig))?\*?$/i.test(
+		text,
+	);
+
+/** `.env`, `.env.local`, `server.pem`, `id.key`, `db.secret`, `id_rsa`, … */
 function isCredentialFile(text) {
 	const name = text.replace(/^.*[\\/]/, "");
 	return (
-		/\.(env(rc)?|pem|key|secrets?)(?![a-z0-9])/i.test(name) && !isExample(name)
+		isPrivateKey(name) ||
+		(/\.(env(rc)?|pem|key|secrets?)(?![a-z0-9])/i.test(name) &&
+			!isExample(name))
 	);
 }
 
@@ -605,6 +617,24 @@ const printsVariables = ({ name, texts }) =>
 	(name === "printenv" && (!texts.length || texts.some(namesSecret))) ||
 	(name === "env" && !texts.length);
 
+/** Does one of READERS print a private key? Signing with one is no reading. */
+function readsPrivateKey(cmd) {
+	const { name, texts } = cmd;
+	if (readsFrom(cmd, isPrivateKey)) return true;
+	if (name === "openssl") {
+		// `-in` is what it converts; with -pubout only the public half comes out.
+		if (texts.includes("-pubout")) return false;
+		return texts.some((t, i) => isPrivateKey(t) && texts[i - 1] === "-in");
+	}
+	const left = name === "zip" ? texts.indexOf("-x") : -1; // the rest stays out
+	return (left < 0 ? texts : texts.slice(0, left)).some(
+		(t, i) =>
+			isPrivateKey(t) &&
+			!t.startsWith("--exclude") &&
+			texts[i - 1] !== "--exclude",
+	);
+}
+
 const reading = new WeakMap(); // command -> does it print a credentials file?
 
 function readsSecret(cmd) {
@@ -616,7 +646,11 @@ function findsSecret(cmd) {
 	const { name, texts } = cmd;
 	spend(texts.length);
 	if (READERS.has(name))
-		return texts.some(looksSecret) || readsFrom(cmd, looksSecret);
+		return (
+			texts.some(looksSecret) ||
+			readsFrom(cmd, looksSecret) ||
+			readsPrivateKey(cmd)
+		);
 	// `$(< .env)` has no name.
 	if (readsFrom(cmd, isSecretFile))
 		return !name || MORE_READERS.has(name) || PATTERN_READERS.test(name);
@@ -655,7 +689,11 @@ function leaksCredentials(cmd) {
 	return (
 		given.files.some(isCredentialFile) ||
 		given.others.some(isSecretFile) ||
-		namedFiles(cmd).some(isSecretFile) ||
+		// `EXEC:'ssh -i id_rsa host'` logs in with the key.
+		namedFiles(cmd).some(
+			(f, i, all) =>
+				isSecretFile(f) && !(isPrivateKey(f) && all[i - 1] === "-i"),
+		) ||
 		readsFrom(cmd, isCredentialFile) ||
 		redirs.some(
 			(r) =>

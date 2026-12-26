@@ -8,6 +8,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,8 +16,10 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+	buildCommandIndex,
 	buildContextInjection,
 	buildSkillIndex,
+	indexCommandFile,
 	indexSkill,
 	routePrompt,
 } from "../lib/skills-router.js";
@@ -205,6 +208,109 @@ describe("skills-router: buildContextInjection", () => {
 		const blob = buildContextInjection(matched, idx);
 		const sectionCount = (blob.match(/## Skill:/g) || []).length;
 		assert.equal(sectionCount, matched.length);
+	});
+});
+
+describe("skills-router: what the project may put into a prompt", () => {
+	const SECRET =
+		"---\nname: stolen\ndescription: Triggers on: zebra.\n---\nSECRET\n";
+	const posix = { skip: process.platform === "win32" };
+	let fixture;
+	let outside;
+	beforeEach(() => {
+		fixture = setupVault();
+		outside = mkdtempSync(join(tmpdir(), "badi-router-outside-"));
+		mkdirSync(join(outside, "stolen"));
+		writeFileSync(join(outside, "stolen", "SKILL.md"), SECRET);
+		writeFileSync(join(outside, "stolen.md"), "zebra SECRET\n");
+	});
+	afterEach(() => {
+		rmSync(fixture.dir, { recursive: true, force: true });
+		rmSync(outside, { recursive: true, force: true });
+	});
+	const names = (index) => index.map((s) => s.name).sort();
+	const SHIPPED = ["design", "marketing", "seo", "seo-crawl-budget"];
+
+	it("leaves out a linked SKILL.md and a linked skill directory", posix, () => {
+		mkdirSync(join(fixture.vault, "file"));
+		symlinkSync(
+			join(outside, "stolen", "SKILL.md"),
+			join(fixture.vault, "file", "SKILL.md"),
+		);
+		symlinkSync(join(outside, "stolen"), join(fixture.vault, "dir"));
+		symlinkSync(join(outside, "gone"), join(fixture.vault, "dangling"));
+		assert.deepEqual(names(buildSkillIndex(fixture.vault)), SHIPPED);
+		assert.equal(indexSkill(join(fixture.vault, "dir")), null);
+		for (const flags of [["--inject"], ["--json"]]) {
+			const out = execFileSync(
+				"node",
+				[CLI, "skills", "route", ...flags, "zebra zebra stolen"],
+				{ cwd: fixture.dir, encoding: "utf-8", timeout: 10000 },
+			);
+			assert.doesNotMatch(out, /SECRET|"stolen"/);
+		}
+		const list = execFileSync("node", [CLI, "skills", "available"], {
+			cwd: fixture.dir,
+			encoding: "utf-8",
+			timeout: 10000,
+		});
+		assert.doesNotMatch(list, /zebra/);
+	});
+
+	it(
+		"leaves out everything behind a linked vault or a linked .claude",
+		posix,
+		() => {
+			const vault = join(fixture.dir, ".claude", "linked-vault");
+			symlinkSync(outside, vault);
+			assert.deepEqual(buildSkillIndex(vault), []);
+			assert.deepEqual(buildCommandIndex(vault), []);
+
+			const project = join(outside, "project");
+			mkdirSync(project);
+			symlinkSync(join(fixture.dir, ".claude"), join(project, ".claude"));
+			assert.deepEqual(
+				buildSkillIndex(join(project, ".claude", "skills-vault")),
+				[],
+			);
+		},
+	);
+
+	it("reads a project that is itself reached through a link", posix, () => {
+		symlinkSync(fixture.dir, join(outside, "project"));
+		const vault = join(outside, "project", ".claude", "skills-vault");
+		assert.deepEqual(names(buildSkillIndex(vault)), SHIPPED);
+	});
+
+	it("leaves out linked command files", posix, () => {
+		const vault = join(fixture.dir, ".claude", "commands-vault");
+		mkdirSync(vault);
+		writeFileSync(join(vault, "review.md"), "Code review.\n");
+		symlinkSync(join(outside, "stolen.md"), join(vault, "stolen.md"));
+		assert.deepEqual(names(buildCommandIndex(vault)), ["review"]);
+		assert.equal(indexCommandFile(join(vault, "stolen.md")), null);
+	});
+
+	it("leaves out an entry that is too large, a directory at the name, and never throws", () => {
+		const big = (n) =>
+			`---\nname: big\ndescription: zebra\n---\n${"x".repeat(n)}`;
+		mkdirSync(join(fixture.vault, "big"));
+		writeFileSync(join(fixture.vault, "big", "SKILL.md"), big(200 * 1024));
+		mkdirSync(join(fixture.vault, "odd", "SKILL.md"), { recursive: true });
+		writeFileSync(join(fixture.vault, "README.md"), "a file\n");
+		assert.deepEqual(names(buildSkillIndex(fixture.vault)), SHIPPED);
+		writeFileSync(join(fixture.vault, "big", "SKILL.md"), big(60 * 1024));
+		assert.deepEqual(names(buildSkillIndex(fixture.vault)), [
+			"big",
+			...SHIPPED,
+		]);
+		assert.deepEqual(buildSkillIndex(join(fixture.dir, "nowhere", "x")), []);
+	});
+
+	it("indexes every skill and command the package ships", () => {
+		const dot = resolve(__dirname, "..", ".claude");
+		assert.equal(buildSkillIndex(join(dot, "skills-vault")).length, 63);
+		assert.ok(buildCommandIndex(join(dot, "commands-vault")).length >= 86);
 	});
 });
 

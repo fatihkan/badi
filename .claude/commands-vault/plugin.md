@@ -30,8 +30,14 @@ README, agent, command and skill files, hook scripts.
 ## Subcommand: install <source>
 
 ### Step 1: Confirm the Source
-- Repeat the exact source (git URL, npm package name or local path) to the user
+- Repeat the exact source (git URL, GitHub repository or npm package name) to the user
 - If you found or completed the source yourself, ask before installing it
+- Accepted forms:
+  - npm package: `name`, `@scope/name`, `name@1.2.0`
+  - GitHub: `owner/repo`, `github:owner/repo`, `https://github.com/owner/repo`
+  - git repository: any URL or path that ends in `.git`, `git+https://...`, `git+ssh://...`,
+    `ssh://...`
+- Local directories and archive files are not accepted. Do not copy one into place instead
 
 ### Step 2: Install with the CLI
 ```bash

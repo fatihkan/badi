@@ -69,13 +69,13 @@
 				"hooks": [
 					{
 						"type": "command",
-						"command": "node ${CLAUDE_PLUGIN_ROOT}/.claude/hooks/guard-bash.mjs",
-						"timeout": 5000
+						"command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude/hooks/guard-bash.mjs\"",
+						"timeout": 30
 					},
 					{
 						"type": "command",
-						"command": "node ${CLAUDE_PLUGIN_ROOT}/.claude/hooks/branch-guard.mjs",
-						"timeout": 3000
+						"command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude/hooks/branch-guard.mjs\"",
+						"timeout": 30
 					}
 				]
 			}
@@ -86,12 +86,12 @@
 				"hooks": [
 					{
 						"type": "command",
-						"command": "node ${CLAUDE_PLUGIN_ROOT}/.claude/hooks/inject-active-plan.mjs",
-						"timeout": 2000
+						"command": "node \"${CLAUDE_PLUGIN_ROOT}/.claude/hooks/inject-active-plan.mjs\"",
+						"timeout": 15
 					}
 				]
 			}
 		]
 	},
-	"lastUpdated": "2026-12-26T00:19:47+03:00"
+	"lastUpdated": "2026-12-26T07:32:39+03:00"
 }

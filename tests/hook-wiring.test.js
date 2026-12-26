@@ -712,6 +712,63 @@ describe("badi update", () => {
 	});
 });
 
+// "onFailure": "block" needs a recent Claude Code, so the template does not
+// carry it. A user may add it; it says nothing about which command runs.
+describe("an entry that carries onFailure", () => {
+	const withField = (hook) => ({ ...hook, onFailure: "block" });
+
+	it("the shipped template does not use the field", () => {
+		assert.doesNotMatch(SHIPPED_TEXT, /onFailure/);
+	});
+
+	it("is migrated like the same entry without it, and keeps the field", () => {
+		for (const form of [sh, rel]) {
+			const old = bash(
+				withField(form("guard-bash", 5000)),
+				withField(form("branch-guard", 5000)),
+			);
+			const s = installed(JSON.stringify(old, null, 2));
+
+			const r = update(s);
+
+			assert.equal(r.status, 0, r.out);
+			assert.deepEqual(
+				JSON.parse(readFileSync(s.settings, "utf-8")),
+				bash(
+					withField(now("guard-bash", 30)),
+					withField(now("branch-guard", 30)),
+				),
+			);
+			assert.doesNotMatch(update(s).out, / -> /);
+		}
+	});
+
+	it("doctor reports exactly what it reports without the field", () => {
+		const checks = (settings) => {
+			const s = installed(JSON.stringify(settings));
+			return claude.doctor({ target: s.project, src: SRC }).checks;
+		};
+		const marked = structuredClone(SHIPPED);
+		for (const group of marked.hooks.PreToolUse) {
+			group.hooks = group.hooks.map(withField);
+		}
+		const current = checks(marked);
+		assert.deepEqual(current, checks(SHIPPED));
+		assert.deepEqual(
+			current.filter((c) => c.status === "fail"),
+			[],
+		);
+		assert.equal(
+			current.find((c) => /guard-bash and branch-guard/.test(c.label)).status,
+			"pass",
+		);
+		assert.deepEqual(
+			checks(bash(withField(sh("guard-bash", 5000)))),
+			checks(bash(sh("guard-bash", 5000))),
+		);
+	});
+});
+
 describe("badi update --force", () => {
 	it("saves settings.json and CLAUDE.md before it overwrites them, and names both", () => {
 		const mine = '{"hooks":{},"env":{"A":"b"}}\n';

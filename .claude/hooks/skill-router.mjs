@@ -38,6 +38,14 @@ if (!prompt.trim()) process.exit(0);
 const wordCount = prompt.trim().split(/\s+/).length;
 if (wordCount < 3) process.exit(0);
 
+// What all children may take together: the hook is registered with 30 s. A child
+// that ignores the signal of its timeout would be waited for, so it is SIGKILL.
+const until = Date.now() + 12_000;
+const limit = () => ({
+	timeout: Math.max(1, Math.min(4000, until - Date.now())),
+	killSignal: "SIGKILL",
+});
+
 const root = projectRoot();
 const skillsVault = join(root, ".claude", "skills-vault");
 const commandsVault = join(root, ".claude", "commands-vault");
@@ -51,7 +59,7 @@ function lsFiles(...args) {
 		cwd: root,
 		encoding: "utf-8",
 		stdio: ["ignore", "pipe", "ignore"],
-		timeout: 4000,
+		...limit(),
 	});
 	return { code: r.status, out: r.stdout ?? "" };
 }
@@ -97,7 +105,7 @@ function tryCall(args) {
 			encoding: "utf-8",
 			cwd: root,
 			stdio: ["ignore", "pipe", "ignore"],
-			timeout: 4000,
+			...limit(),
 		}).trim();
 	} catch {
 		return "";

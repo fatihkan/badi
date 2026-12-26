@@ -198,16 +198,18 @@ function judgeCommands() {
 	return null;
 }
 
-let refused = judgeText();
-if (!refused) {
-	try {
-		refused = judgeCommands();
-	} catch (e) {
-		// It cannot be read: the decision of stage 1 stands. Unless there is just
-		// too much of it to say that it does no harm.
-		if (isTooMuch(e))
-			refused = refusal(`too much to check: ${command}`, TOO_MUCH_REASON);
-	}
+let refused = null;
+let judged = false; // by stage 1
+try {
+	refused = judgeText();
+	judged = true;
+	refused ??= judgeCommands();
+} catch (e) {
+	// It cannot be read: the decision of stage 1 stands. Unless there is just too
+	// much of it to say that it does no harm.
+	if (isTooMuch(e))
+		refused = refusal(`too much to check: ${command}`, TOO_MUCH_REASON);
+	else if (!judged) throw e;
 }
 if (refused) {
 	appendLog(

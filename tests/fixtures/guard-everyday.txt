@@ -665,3 +665,62 @@ seq 1 3 | xargs -P3 -I{} node scripts/job.js {}
 time make -j8
 yes | npm init
 true && false || echo ok
+
+## keys and .netrc in use
+ssh -i ~/.ssh/id_ed25519 me@example.invalid
+ssh -i ~/.ssh/id_rsa -p 2222 me@example.invalid uptime
+ssh -i ~/.ssh/id_rsa -o IdentitiesOnly=yes host 'cat /etc/os-release'
+ssh -i "$HOME/.ssh/id_ecdsa" -N -L 8080:localhost:80 host
+ssh -o IdentityFile=~/.ssh/id_rsa host
+ssh -T git@example.invalid
+ssh-add ~/.ssh/id_rsa
+ssh-add --apple-use-keychain ~/.ssh/id_ed25519
+ssh-add -l
+ssh-add -d ~/.ssh/id_rsa
+eval "$(ssh-agent -s)" && ssh-add ~/.ssh/id_ed25519
+ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -C me@example.invalid
+ssh-keygen -t rsa -b 4096 -f ~/.ssh/id_rsa -N ''
+ssh-keygen -y -f ~/.ssh/id_rsa > ~/.ssh/id_rsa.pub
+ssh-keygen -p -f ~/.ssh/id_ed25519
+ssh-keygen -l -f ~/.ssh/id_ed25519.pub
+ssh-keygen -R example.invalid
+ssh-keyscan example.invalid >> ~/.ssh/known_hosts
+ssh-copy-id -i ~/.ssh/id_ed25519.pub me@example.invalid
+chmod 600 ~/.ssh/id_rsa
+chmod 600 ~/.ssh/id_ed25519 ~/.netrc
+chmod 644 ~/.ssh/id_ed25519.pub
+ls ~/.ssh
+ls -la ~/.ssh
+ls -l ~/.ssh/id_rsa ~/.netrc
+test -f ~/.ssh/id_ed25519 && echo yes
+cat ~/.ssh/id_ed25519.pub
+cat ~/.ssh/id_rsa.pub | pbcopy
+cat ~/.ssh/id_ed25519.pub | ssh host 'cat >> .ssh/authorized_keys'
+head -1 ~/.ssh/id_rsa
+cp ~/.ssh/id_rsa ~/.ssh/id_rsa.bak
+mv ~/.ssh/id_rsa ~/.ssh/id_rsa_old
+scp -i ~/.ssh/id_rsa dist/app.tgz host:/srv/releases/
+scp -i ~/.ssh/id_ed25519 -r host:/srv/logs ./logs
+scp -P 2222 -i ~/.ssh/id_rsa notes.txt me@example.invalid:
+scp me@example.invalid:/srv/report.pdf .
+scp ~/.ssh/id_rsa.pub host:/tmp/
+rsync -avz -e 'ssh -i ~/.ssh/id_rsa' dist/ host:/srv/www/
+rsync -av -e "ssh -i ~/.ssh/id_ed25519 -p 2222" host:/srv/data/ ./data/
+rsync -avz host:/srv/backup/ backup/
+sftp -i ~/.ssh/id_rsa host
+git clone git@example.invalid:team/app.git
+git clone ssh://git@example.invalid/team/app.git
+git push git@example.invalid:team/app.git feature/x
+GIT_SSH_COMMAND='ssh -i ~/.ssh/id_rsa' git fetch origin
+GIT_SSH_COMMAND='ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes' git push origin feature/x
+GIT_SSH_COMMAND="ssh -i ~/.ssh/id_ed25519" git clone git@example.invalid:team/app.git
+git config core.sshCommand 'ssh -i ~/.ssh/id_ed25519'
+curl --netrc https://example.invalid/api
+curl -n https://example.invalid/api
+curl -fsSn -o data.json https://example.invalid/data.json
+curl -n -T dist/app.tgz https://example.invalid/upload/
+curl --netrc-file ~/.netrc https://example.invalid/api
+curl --netrc-optional -d @payload.json https://example.invalid/api
+grep machine ~/.netrc
+vim ~/.netrc
+echo '.netrc' >> .gitignore

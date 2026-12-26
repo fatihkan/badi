@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { chalk, showBanner, showVersion } from "../lib/cli.js";
-import { emit } from "../lib/observability/event-emitter.js";
+import { emit, errorLabel } from "../lib/observability/event-emitter.js";
 import { checkForUpdate, showUpdateBanner } from "../lib/update-check.js";
 
 function showHelp() {
@@ -524,7 +524,7 @@ async function main() {
 			emit("badi.command.failed", {
 				cmd: command,
 				duration_ms: Date.now() - startMs,
-				error_message: e?.message || String(e),
+				error: errorLabel(e),
 				exit_code: 1,
 			});
 		}

@@ -57,6 +57,14 @@ describe("npm package contents", () => {
 		assert.ok(watchers.length >= 2);
 		for (const [, name] of watchers) templates.push(`.claude/watchers/${name}`);
 
+		// `taste show <id>`: one skill file per variant.
+		const taste = readFileSync(join(ROOT, "lib/commands/taste.js"), "utf-8");
+		const root = taste.match(/const SKILL_ROOT = join\(PKG_ROOT, ([^)]*)\)/)[1];
+		const variants = [...taste.matchAll(/^\t\tid: "([\w-]+)"/gm)];
+		assert.equal(variants.length, 9);
+		for (const [, id] of variants)
+			templates.push([...JSON.parse(`[${root}]`), id, "SKILL.md"].join("/"));
+
 		for (const path of templates) {
 			assert.ok(existsSync(join(ROOT, path)), `${path} exists`);
 			assert.ok(packed.includes(path), `${path} is not in the package`);

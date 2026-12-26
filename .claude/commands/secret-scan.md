@@ -31,7 +31,14 @@ badi secret-scan --patterns custom-org-patterns.json   # load extra patterns
 - `0`  No findings (or `--exit-code never`; or only MEDIUM/LOW by default)
 - `1`  CRITICAL or HIGH finding
 
-**Out of scope:** symlinks are skipped; `git stash`/`reflog`/packed-refs are not scanned.
+**Scope:** source, config and text files up to 2 MB, dotfiles such as `.env*`, `.npmrc` and
+`.mcp.json` included. Commands and skills under `.claude/` are scanned too; only the example
+values that badi itself ships in the same file are left out.
+
+**Out of scope:** symlinks are skipped, and so are dependency, build and cache directories
+(`node_modules`, `dist`, `coverage` and the like). Under `.claude/`, the scan skips `logs`,
+`backups`, `worktrees`, `skills-vault` and `commands-vault`. `git stash`/`reflog`/packed-refs
+are not scanned. Each run prints a `Not scanned:` line; include it in the report.
 
 ### Step 3: Interpret the Results
 

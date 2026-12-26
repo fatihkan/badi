@@ -81,6 +81,8 @@ const shipped = (name) => readFileSync(join(SRC, "hooks", name));
 const stampPath = (target) => hookPath(target, STAMP);
 const readStamp = (target) => readFileSync(stampPath(target), "utf-8");
 const mode = (path) => lstatSync(path).mode & 0o777;
+const LINKED =
+	"is a symbolic link; badi does not follow links inside a project";
 const OLD_UTIL = "// an older _util.mjs\nexport const OLD = 1;\n";
 
 function assertHooksCurrent(target) {
@@ -481,33 +483,42 @@ for (const harness of [claude, qwen]) {
 			const before = snapshot(target);
 
 			const { check } = hookCheck(harness, target);
-			const r = harness.update({ target, src: SRC });
+			assert.throws(() => harness.update({ target, src: SRC }), {
+				code: "LINK",
+			});
 
 			assert.equal(check.status, "fail");
-			assert.match(
-				check.detail.join("\n"),
-				/symbolic link that Node resolves to a different place/,
-			);
-			assert.match(r.hooks.error, /is behind a symbolic link/);
-			assert.deepEqual(r.hooks.refreshed, []);
+			assert.ok(check.detail.includes(`.claude/hooks ${LINKED}`));
 			assert.deepEqual(snapshot(target), before);
 		});
 
-		it("works through a plainly linked hooks directory", {
+		it("stops at a .claude/hooks directory that is a link inside the project", {
 			skip: !POSIX,
 		}, () => {
 			const target = project(harness);
 			const dot = join(target, ".claude");
 			renameSync(join(dot, "hooks"), join(target, "shared-hooks"));
 			symlinkSync(join("..", "shared-hooks"), join(dot, "hooks"));
+			// Current scripts behind the link do not make it acceptable.
+			const { check } = hookCheck(harness, target);
+			assert.equal(check.status, "fail");
+			assert.ok(check.detail.includes(`.claude/hooks ${LINKED}`));
+			assert.match(check.detail.join("\n"), /clear that by hand first/);
+
 			writeFileSync(hookPath(target, "guard-bash.mjs"), "// stale\n");
-			assert.equal(hookCheck(harness, target).check.status, "fail");
-
-			const r = harness.update({ target, src: SRC });
-
-			assert.equal(r.hooks.error, null);
-			assertHooksCurrent(target);
-			assert.equal(hookCheck(harness, target).check.status, "pass");
+			// Something the plain copy would add before the hooks are looked at.
+			rmSync(join(dot, "agents", "auditor.md"));
+			const before = snapshot(target);
+			for (const force of [false, true]) {
+				for (const method of ["install", "update"]) {
+					assert.throws(() => harness[method]({ target, src: SRC, force }), {
+						code: "LINK",
+						message:
+							/^\.claude\/hooks is a symbolic link.*Nothing was copied into \.claude\//,
+					});
+				}
+			}
+			assert.deepEqual(snapshot(target), before);
 		});
 
 		it("stops at a .claude directory that is a link inside the project", {
@@ -552,13 +563,10 @@ for (const harness of [claude, qwen]) {
 			const outsideBefore = snapshot(outside);
 			const targetBefore = snapshot(target);
 
-			const r = harness.update({ target, src: SRC });
-
-			assert.equal(
-				r.hooks.error,
-				".claude/hooks is a symbolic link that leaves the project",
-			);
-			assert.deepEqual(r.hooks.refreshed, []);
+			assert.throws(() => harness.update({ target, src: SRC }), {
+				code: "LINK",
+				message: /^\.claude\/hooks is a symbolic link/,
+			});
 			// No shipped file name, staging file or stamp over there, and no
 			// copy of their files in this project's backups.
 			assert.deepEqual(snapshot(outside), outsideBefore);
@@ -576,12 +584,8 @@ for (const harness of [claude, qwen]) {
 			const { check } = hookCheck(harness, target);
 
 			assert.equal(check.status, "fail");
-			const lines = check.detail.filter((l) =>
-				l.includes("is a symbolic link that leaves the project"),
-			);
-			assert.deepEqual(lines, [
-				".claude/hooks is a symbolic link that leaves the project",
-			]);
+			const lines = check.detail.filter((l) => l.includes(LINKED));
+			assert.deepEqual(lines, [`.claude/hooks ${LINKED}`]);
 			assert.match(check.detail.join("\n"), /clear that by hand first/);
 
 			// A stamp over there says nothing about this project.
@@ -609,9 +613,7 @@ for (const harness of [claude, qwen]) {
 			assert.deepEqual(snapshot(outside), outsideBefore);
 			assert.equal(check.status, "fail");
 			assert.ok(
-				check.detail.includes(
-					".claude is a symbolic link that leaves the project",
-				),
+				check.detail.includes(`.claude ${LINKED}`),
 				check.detail.join("\n"),
 			);
 		});
@@ -624,12 +626,10 @@ for (const harness of [claude, qwen]) {
 			rmSync(join(target, ".claude", "hooks"), { recursive: true });
 			symlinkSync(join(outside, "gone"), join(target, ".claude", "hooks"));
 
-			const r = harness.update({ target, src: SRC });
-
-			assert.equal(
-				r.hooks.error,
-				".claude/hooks is a symbolic link that leads nowhere",
-			);
+			assert.throws(() => harness.update({ target, src: SRC }), {
+				code: "LINK",
+				message: /^\.claude\/hooks is a symbolic link/,
+			});
 			assert.deepEqual(readdirSync(outside), []);
 		});
 	});
@@ -1587,8 +1587,8 @@ describe("refreshShippedHooks: a package and a project built for the test", () =
 				destClaude: join(f.root, "alias", ".claude"),
 				isShipped: onlyHooks,
 			});
-			// ...and a project whose hooks directory is the package's, vendored
-			// inside the project so the link does not leave it.
+			// ...and a project whose hooks directory is a link to the package's:
+			// refused as any link.
 			const app = join(f.root, "app");
 			mkdirSync(join(app, ".claude"), { recursive: true });
 			renameSync(join(f.root, "package"), join(app, "vendor"));
@@ -1603,11 +1603,11 @@ describe("refreshShippedHooks: a package and a project built for the test", () =
 				isShipped: onlyHooks,
 			});
 
-			for (const r of [viaAlias, viaHooks]) {
-				assert.equal(r.error, null);
-				assert.equal(r.unchanged, 3);
-				assert.equal(r.stamped, false);
-			}
+			assert.equal(viaAlias.error, null);
+			assert.equal(viaAlias.unchanged, 3);
+			assert.equal(viaAlias.stamped, false);
+			assert.equal(viaHooks.error, `.claude/hooks ${LINKED}`);
+			assert.equal(viaHooks.stamped, false);
 			assert.equal(existsSync(join(src, "hooks", STAMP)), false);
 		});
 
@@ -1630,7 +1630,7 @@ describe("refreshShippedHooks: a package and a project built for the test", () =
 		});
 	});
 
-	describe("a directory on the way that leaves the project", () => {
+	describe("a directory on the way that is a link", () => {
 		it("blocks every hook below a .claude/hooks linked out of the project", {
 			skip: !POSIX,
 		}, () => {
@@ -1644,7 +1644,7 @@ describe("refreshShippedHooks: a package and a project built for the test", () =
 			assert.equal(all.length, 3);
 			for (const h of all) {
 				assert.equal(h.state, "blocked", h.file);
-				assert.equal(h.reason, "is a symbolic link that leaves the project");
+				assert.equal(h.reason, LINKED);
 				assert.equal(h.at, ".claude/hooks");
 			}
 		});
@@ -1669,15 +1669,12 @@ describe("refreshShippedHooks: a package and a project built for the test", () =
 				blocked.map((h) => [h.file, h.at]),
 				[["hooks/lib/deep.mjs", ".claude/hooks/lib"]],
 			);
-			assert.equal(
-				r.error,
-				".claude/hooks/lib is a symbolic link that leaves the project",
-			);
+			assert.equal(r.error, `.claude/hooks/lib ${LINKED}`);
 			assert.deepEqual(readdirSync(join(root, "outside-lib")), []);
 			assert.equal(read(dest, "a.mjs"), "// a v1\n");
 		});
 
-		it("a link to the directory that holds the project leaves it", {
+		it("does not follow a link to the directory that holds the project", {
 			skip: !POSIX,
 		}, () => {
 			const { root, src, dest } = fixture();
@@ -1692,10 +1689,7 @@ describe("refreshShippedHooks: a package and a project built for the test", () =
 				isShipped: onlyHooks,
 			});
 
-			assert.equal(
-				r.error,
-				".claude/hooks is a symbolic link that leaves the project",
-			);
+			assert.equal(r.error, `.claude/hooks ${LINKED}`);
 			assert.deepEqual(readdirSync(root).sort(), before);
 		});
 

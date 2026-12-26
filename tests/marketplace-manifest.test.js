@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -220,6 +229,43 @@ describe("marketplace-manifest generator", () => {
 			assert.ok(existsSync(join(tmp, "marketplace.json")));
 			const p = JSON.parse(readFileSync(join(tmp, "plugin.json"), "utf-8"));
 			assert.equal(p.version, PKG.version);
+		} finally {
+			rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it("writeManifests refuses links and writes neither file", {
+		skip: process.platform === "win32",
+	}, () => {
+		const tmp = mkdtempSync(join(tmpdir(), "badi-link-"));
+		try {
+			const outside = join(tmp, "outside");
+			mkdirSync(outside);
+			writeFileSync(join(outside, "theirs"), "theirs");
+			const write = (project, dryRun) =>
+				writeManifests({
+					pluginDir: join(project, ".claude-plugin"),
+					plugin: { name: "badi" },
+					marketplace: { name: "badi" },
+					dryRun,
+				});
+			for (const dryRun of [false, true]) {
+				for (const name of ["plugin.json", "marketplace.json"]) {
+					for (const to of ["theirs", "gone"]) {
+						const project = mkdtempSync(join(tmp, "p-"));
+						const dir = join(project, ".claude-plugin");
+						mkdirSync(dir);
+						symlinkSync(join(outside, to), join(dir, name));
+						assert.throws(() => write(project, dryRun), { code: "LINK" });
+						assert.deepEqual(readdirSync(dir), [name]);
+					}
+				}
+				const project = mkdtempSync(join(tmp, "p-"));
+				symlinkSync(outside, join(project, ".claude-plugin"));
+				assert.throws(() => write(project, dryRun), { code: "LINK" });
+			}
+			assert.deepEqual(readdirSync(outside), ["theirs"]);
+			assert.equal(readFileSync(join(outside, "theirs"), "utf-8"), "theirs");
 		} finally {
 			rmSync(tmp, { recursive: true, force: true });
 		}
