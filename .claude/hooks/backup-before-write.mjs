@@ -14,6 +14,7 @@ process.on("unhandledRejection", _badiFailSafe);
 // Badi - Backup Before Write (PreToolUse - Async)
 // Automatically creates a backup before file changes.
 
+import { createHash } from "node:crypto";
 import {
 	constants,
 	copyFileSync,
@@ -70,13 +71,31 @@ const pad = (n) => String(n).padStart(2, "0");
 const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const stamp = `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 
+/**
+ * A name that still fits in the usual limit of 255 bytes with the time stamp and
+ * `.bak` behind it. A longer one is cut, and a hash of all of it keeps the
+ * backups of two files apart.
+ */
+function shortName(name) {
+	if (Buffer.byteLength(name) <= 230) return name;
+	let kept = "";
+	let bytes = 0;
+	for (const char of name) {
+		bytes += Buffer.byteLength(char);
+		if (bytes > 200) break;
+		kept += char;
+	}
+	const hash = createHash("sha256").update(name).digest("hex").slice(0, 12);
+	return `${kept}~${hash}`;
+}
+
 ignoreRuntimeDir(backupsRoot);
 const backupDir = join(backupsRoot, today);
 // A project can make .claude, backups or the day directory a link, and a copy
 // made through one lands wherever it points. No copy unless all of them are
 // real directories (created here, one level at a time, when missing).
 if (linkFreeDir(backupDir, { create: true })) {
-	const name = basename(filePath);
+	const name = shortName(basename(filePath));
 	// COPYFILE_EXCL creates the file or fails, so whatever already has the
 	// name (a link included) is never written through. A second backup within
 	// the same second gets a numbered name instead of replacing the first.

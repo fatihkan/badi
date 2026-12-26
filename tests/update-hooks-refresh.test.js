@@ -510,23 +510,21 @@ for (const harness of [claude, qwen]) {
 			assert.equal(hookCheck(harness, target).check.status, "pass");
 		});
 
-		it("works through a .claude directory linked to another place in the project", {
+		it("stops at a .claude directory that is a link inside the project", {
 			skip: !POSIX,
 		}, () => {
 			const target = project(harness);
 			renameSync(join(target, ".claude"), join(target, "dot-claude"));
 			symlinkSync("dot-claude", join(target, ".claude"));
 			writeFileSync(hookPath(target, "guard-bash.mjs"), "// stale\n");
+			const before = snapshot(target);
 
-			const r = harness.update({ target, src: SRC });
+			assert.throws(() => harness.update({ target, src: SRC }), {
+				code: "LINK",
+				message: /^\.claude is a symbolic link/,
+			});
 
-			assert.equal(r.hooks.error, null);
-			assertHooksCurrent(target);
-			assert.equal(
-				readFileSync(join(r.hooks.backupDir, "guard-bash.mjs"), "utf-8"),
-				"// stale\n",
-			);
-			assert.equal(hookCheck(harness, target).check.status, "pass");
+			assert.deepEqual(snapshot(target), before);
 		});
 	});
 
@@ -602,14 +600,12 @@ for (const harness of [claude, qwen]) {
 			writeFileSync(join(real, "hooks", "guard-bash.mjs"), "// stale\n");
 			const outsideBefore = snapshot(outside);
 
-			const r = harness.update({ target, src: SRC });
+			assert.throws(() => harness.update({ target, src: SRC }), {
+				code: "LINK",
+				message: /^\.claude is a symbolic link/,
+			});
 			const { check } = hookCheck(harness, target);
 
-			assert.equal(
-				r.hooks.error,
-				".claude is a symbolic link that leaves the project",
-			);
-			assert.deepEqual(r.hooks.refreshed, []);
 			assert.deepEqual(snapshot(outside), outsideBefore);
 			assert.equal(check.status, "fail");
 			assert.ok(

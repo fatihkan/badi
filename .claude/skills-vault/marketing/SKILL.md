@@ -3,7 +3,7 @@ name: marketing
 description: Digital marketing, brand strategy, ad management, content marketing, conversion optimization, and marketing automation. Meta ads, Google ads, attribution modeling, ROAS analysis. Triggers on: marketing, ads, brand, conversion, ROAS, attribution, growth, paid acquisition, CAC, LTV.
 license: MIT
 compatibility: Works with Claude Code, Cursor, or any compatible AI coding agent.
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: fatihkan
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/marketing

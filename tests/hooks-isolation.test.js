@@ -629,6 +629,9 @@ describe("isolated audit directory: where it lives", () => {
 		const proj = project();
 		const { config, parent } = roots(proj);
 		const old = new Date(Date.now() - 2 * 3600 * 1000);
+		// The mode matters: a parent that a umask of 0002 leaves writable for the
+		// group is not used, and nothing in it would be removed.
+		mkdirSync(parent, { recursive: true, mode: 0o700 });
 		const add = (name, date) => {
 			mkdirSync(join(parent, name), { recursive: true });
 			writeFileSync(join(parent, name, "yarn.lock"), "x\n");

@@ -1,0 +1,1066 @@
+// How settings.json calls the hook scripts: `badi update` brings registrations
+// written by an older badi up to date, `badi doctor` reports the ones that do
+// not run, and neither can be steered by what the file holds.
+//
+// Refreshed scripts are no protection while settings.json still calls the .sh
+// hooks of v1.0 to v1.22, and both commands used to report success in that state.
+// The second half covers the link-free writes of the harness adapters.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+	HOOK_REWRITES,
+	hookCommand,
+	hookTimeout,
+	missingGuards,
+	rewriteSettingsText,
+	surveyHooks,
+} from "../lib/harnesses/_hook-wiring.js";
+import agents from "../lib/harnesses/agents.js";
+import claude from "../lib/harnesses/claude.js";
+import cursor from "../lib/harnesses/cursor.js";
+import gemini from "../lib/harnesses/gemini.js";
+import qwen, { translateSettings } from "../lib/harnesses/qwen.js";
+import windsurf from "../lib/harnesses/windsurf.js";
+
+const PKG_ROOT = resolve(fileURLToPath(import.meta.url), "..", "..");
+const CLI = join(PKG_ROOT, "bin", "badi.js");
+const SRC = join(PKG_ROOT, ".claude");
+const SHIPPED_TEXT = readFileSync(join(SRC, "settings.json"), "utf-8");
+const SHIPPED = JSON.parse(SHIPPED_TEXT);
+const POSIX = process.platform !== "win32";
+const LINKS = { skip: !POSIX && "symbolic links need a privilege on Windows" };
+
+const boxes = [];
+after(() => {
+	for (const box of boxes) rmSync(box, { recursive: true, force: true });
+});
+
+function sandbox() {
+	const box = mkdtempSync(join(tmpdir(), "badi-wiring-"));
+	boxes.push(box);
+	const s = {
+		home: join(box, "home"),
+		project: join(box, "project"),
+		outside: join(box, "outside"),
+	};
+	for (const dir of Object.values(s)) mkdirSync(dir);
+	s.settings = join(s.project, ".claude", "settings.json");
+	s.backups = join(s.project, ".claude", "backups");
+	return s;
+}
+
+function badi(s, ...args) {
+	const res = spawnSync(process.execPath, [CLI, ...args], {
+		cwd: s.project,
+		encoding: "utf-8",
+		timeout: 60000,
+		env: {
+			...process.env,
+			HOME: s.home,
+			USERPROFILE: s.home,
+			XDG_CONFIG_HOME: join(s.home, "xdg"),
+			BADI_STATE_HOME: join(s.home, "state"),
+			BADI_PREFS_HOME: s.home,
+			BADI_NO_UPDATE_NOTIFIER: "1",
+			BADI_TELEMETRY: "off",
+			FORCE_COLOR: "0",
+			PATH: join(s.home, "no-such-bin"),
+		},
+	});
+	return { status: res.status, out: `${res.stdout}${res.stderr}` };
+}
+
+const update = (s, ...args) =>
+	badi(s, "update", "--harness", "claude", ...args);
+const doctor = (s) => badi(s, "doctor", "--harness", "claude");
+
+/** A project installed by this badi whose settings.json is then replaced. */
+function installed(settings) {
+	const s = sandbox();
+	claude.install({ target: s.project, src: SRC });
+	if (settings !== undefined) writeFileSync(s.settings, settings);
+	return s;
+}
+
+function snapshot(root) {
+	const out = {};
+	for (const e of readdirSync(root, { withFileTypes: true, recursive: true })) {
+		const path = join(e.parentPath, e.name);
+		out[relative(root, path)] = e.isFile()
+			? readFileSync(path, "base64")
+			: e.isDirectory()
+				? "dir"
+				: "link";
+	}
+	return out;
+}
+
+const hookBackups = (s) =>
+	existsSync(s.backups)
+		? readdirSync(s.backups).filter((n) => n.startsWith("hooks-before-update-"))
+		: [];
+
+const command = (cmd, timeout) => ({
+	type: "command",
+	command: cmd,
+	...(timeout === undefined ? {} : { timeout }),
+});
+const sh = (name, timeout) => command(`bash .claude/hooks/${name}.sh`, timeout);
+const rel = (name, timeout) =>
+	command(`node .claude/hooks/${name}.mjs`, timeout);
+const now = (name, timeout) => command(hookCommand(name), timeout);
+const bash = (...hooks) => ({
+	hooks: { PreToolUse: [{ matcher: "Bash", hooks }] },
+});
+
+// ─── The settings.json files badi has shipped ───
+
+function template({
+	form = sh,
+	indent = 2,
+	usage = "Bash|Write|Edit",
+	audit = 15000,
+	plan = false,
+	sessions = ["new", "resumed"],
+	end = "\n",
+}) {
+	const group = (matcher, ...hooks) => ({ matcher, hooks });
+	const hooks = {
+		PreToolUse: [
+			group("Bash", form("guard-bash", 5000), form("branch-guard", 3000)),
+			group(
+				"Write|Edit|NotebookEdit",
+				form("backup-before-write", 3000),
+				form("completeness-gate", 5000),
+			),
+		],
+		PostToolUse: [
+			group("Write|Edit|NotebookEdit", form("log-changes", 3000)),
+			...(usage === null ? [] : [group(usage, form("track-usage", 3000))]),
+		],
+		PostToolUseFailure: [group("", form("log-failures", 3000))],
+		PreCompact: [group("", form("pre-compact-handoff", 5000))],
+		SessionStart: [
+			group(
+				sessions[0],
+				form("session-reset", 3000),
+				form("dependency-audit", audit),
+			),
+			group(sessions[1], form("post-compact-resume", 10000)),
+		],
+		Stop: [group("", form("log-stop-verdict", 5000))],
+		...(plan
+			? { UserPromptSubmit: [group("", form("inject-active-plan", 2000))] }
+			: {}),
+	};
+	return JSON.stringify({ hooks }, null, indent) + end;
+}
+
+// `blob` is the id git gives the file that was shipped, so the text built here
+// is known to be that file, byte for byte.
+const TEMPLATES = {
+	"v1.0.0": {
+		blob: "32e815dd0842541d4b794b8d3cfeb1c39481139a",
+		text: template({ usage: null }),
+	},
+	"v1.1.0": {
+		blob: "1b8d24d058666f7c6b599a6bba9b2e75a2ee6a75",
+		text: template({ usage: "" }),
+	},
+	"v1.3.0": {
+		blob: "fab39ec9699875a55f8da2378611172e03d4799f",
+		text: template({}),
+	},
+	"v1.11.0": {
+		blob: "14823202ed8421968a4144e0525205b624fb6dce",
+		text: template({ indent: "\t" }),
+	},
+	"v1.22.0 (development)": {
+		blob: "61e323c2caef55ac3ede81c9ba425a95eb3c74eb",
+		text: template({ indent: "\t", form: rel }),
+	},
+	"v1.22.1": {
+		blob: "750c34e7d597340c05bda8a2217ba6d27f226cd7",
+		text: template({ indent: "\t", form: rel, audit: 30000 }),
+	},
+	"v1.30.0": {
+		blob: "9483f36b95fd89ace59cc1bab05cf79dc5e14d3d",
+		text: template({ indent: "\t", form: rel, audit: 30000, plan: true }),
+	},
+	"v1.34.2": {
+		blob: "f59fca7500bc2741662664aae45f53c2303f9afe",
+		text: template({ indent: "\t", form: now, audit: 30000, plan: true }),
+	},
+	"v1.37.0": {
+		blob: "e6a21509738cb4364bd18cc760ae4183ca7d98c2",
+		text: template({
+			indent: "\t",
+			form: now,
+			audit: 30000,
+			plan: true,
+			sessions: ["startup|clear", "resume|compact"],
+		}),
+	},
+};
+const LEGACY = TEMPLATES["v1.3.0"].text;
+
+describe("the table and the shipped settings.json", () => {
+	const shipped = surveyHooks(SHIPPED);
+
+	it("agree on command, event and timeout of every hook", () => {
+		for (const h of shipped) {
+			assert.equal(h.kind, "current", h.where);
+			assert.equal(h.hook.command, hookCommand(h.name));
+			assert.equal(h.hook.timeout, hookTimeout(h.name), h.name);
+			for (const r of HOOK_REWRITES.filter((x) => x.name === h.name)) {
+				assert.equal(r.event, h.event);
+				assert.equal(r.to, h.hook.command);
+			}
+		}
+		// skill-router is opt-in (`badi skills auto on`), all others are wired.
+		const names = [...new Set(HOOK_REWRITES.map((r) => r.name))];
+		assert.deepEqual(
+			names.filter((n) => !shipped.some((h) => h.name === n)),
+			["skill-router"],
+		);
+		for (const n of names) {
+			assert.ok(existsSync(join(SRC, "hooks", `${n}.mjs`)), n);
+		}
+	});
+
+	it("hold 13 .sh commands and 14 relative .mjs commands, exact strings only", () => {
+		const from = HOOK_REWRITES.map((r) => r.from);
+		assert.equal(from.filter((c) => /^bash .*\.sh$/.test(c)).length, 13);
+		assert.equal(from.filter((c) => /^node .*\.mjs$/.test(c)).length, 14);
+		assert.equal(new Set(from).size, 27);
+	});
+
+	it("give timeouts in seconds, above the hooks' own budgets", () => {
+		for (const h of shipped) {
+			assert.ok(h.hook.timeout >= 15 && h.hook.timeout <= 600, h.name);
+		}
+		assert.ok(hookTimeout("dependency-audit") >= 60);
+	});
+});
+
+describe("rewriteSettingsText", () => {
+	for (const [version, { blob, text }] of Object.entries(TEMPLATES)) {
+		it(`migrates the template of ${version}`, () => {
+			const id = createHash("sha1")
+				.update(`blob ${Buffer.byteLength(text)}\0${text}`)
+				.digest("hex");
+			assert.equal(id, blob);
+
+			const r = rewriteSettingsText(text);
+
+			assert.equal(r.error, null);
+			const survey = surveyHooks(JSON.parse(r.text));
+			assert.ok(survey.every((h) => h.kind === "current"));
+			for (const h of survey) {
+				assert.equal(h.hook.timeout, hookTimeout(h.name));
+			}
+			assert.deepEqual(
+				JSON.parse(r.text).hooks.SessionStart.map((g) => g.matcher),
+				["startup|clear", "resume|compact"],
+			);
+			// Only lines that hold a changed value differ.
+			const before = text.split("\n");
+			const after = r.text.split("\n");
+			assert.equal(after.length, before.length);
+			const changed = before.filter((line, i) => line !== after[i]);
+			assert.equal(changed.length, r.changes.length);
+			assert.ok(
+				changed.every((l) => /^\s*"(command|timeout|matcher)": /.test(l)),
+			);
+			assert.deepEqual(rewriteSettingsText(r.text), {
+				text: r.text,
+				changes: [],
+				error: null,
+			});
+		});
+	}
+
+	it("the last template becomes the shipped file", () => {
+		assert.equal(
+			rewriteSettingsText(TEMPLATES["v1.37.0"].text).text,
+			SHIPPED_TEXT,
+		);
+	});
+
+	it("keeps CRLF, tabs, spacing, key order and a missing final newline", () => {
+		const text =
+			'{ "zeta" : 1,\r\n\t"hooks":{"PreToolUse":[ {"hooks":[{"timeout":7 ,"command" :"bash .claude/hooks/guard-bash.sh","type":"command"}],\r\n\t\t"matcher":"Bash"}]},\r\n    "alpha": [1.50, 1e2, "\\u00e9"] }';
+		const r = rewriteSettingsText(text);
+		assert.equal(r.error, null);
+		assert.equal(
+			r.text,
+			text.replace(
+				'"bash .claude/hooks/guard-bash.sh"',
+				JSON.stringify(hookCommand("guard-bash")),
+			),
+		);
+	});
+
+	it("leaves custom hooks, permissions and env alone, also when they hold the old text", () => {
+		const old = "bash .claude/hooks/guard-bash.sh";
+		const settings = {
+			permissions: { allow: [`Bash(${old})`, old] },
+			env: { command: old, HOOK: old },
+			command: old,
+			hooks: {
+				...bash(command("npm run lint", 3000), sh("guard-bash", 5000)).hooks,
+				description: old,
+			},
+			other: { hooks: { PreToolUse: [{ hooks: [sh("guard-bash")] }] } },
+		};
+		const text = JSON.stringify(settings, null, 3);
+		const r = rewriteSettingsText(text);
+		settings.hooks.PreToolUse[0].hooks[1] = now("guard-bash", 30);
+		assert.equal(r.text, JSON.stringify(settings, null, 3));
+		assert.equal(r.changes.length, 2);
+	});
+
+	const nearMisses = {
+		"a shell suffix": command("bash .claude/hooks/guard-bash.sh; id"),
+		"an extra argument": command("bash .claude/hooks/guard-bash.sh x"),
+		"a detour": command("bash .claude/hooks/../x/guard-bash.sh"),
+		"an absolute path": command("bash /tmp/.claude/hooks/guard-bash.sh"),
+		"extra space": command("bash  .claude/hooks/guard-bash.sh"),
+		"a trailing newline": command("bash .claude/hooks/guard-bash.sh\n"),
+		"exec form": { ...sh("guard-bash"), args: [] },
+		"another shell": { ...sh("guard-bash"), shell: "powershell" },
+		"another event's hook": sh("log-changes"),
+	};
+	for (const [what, hook] of Object.entries(nearMisses)) {
+		it(`does not touch ${what}, and still counts it as an old hook`, () => {
+			const text = JSON.stringify(bash({ ...hook, timeout: 5000 }));
+			assert.equal(rewriteSettingsText(text).text, text);
+			assert.match(surveyHooks(JSON.parse(text))[0].kind, /^legacy/);
+		});
+	}
+
+	it("compares the decoded string, so an escaped spelling is rewritten", () => {
+		const text = JSON.stringify(bash(sh("guard-bash"))).replace(
+			"bash .claude",
+			"\\u0062ash \\u002eclaude",
+		);
+		const r = rewriteSettingsText(text);
+		assert.equal(r.text, JSON.stringify(bash(now("guard-bash"))));
+	});
+
+	it("refuses duplicate keys and deep nesting when there is something to change", () => {
+		const good = JSON.stringify(bash(sh("guard-bash"))).slice(1, -1);
+		const deep = `"x":${"[".repeat(5000)}${"]".repeat(5000)}`;
+		for (const [text, error] of [
+			[`{${good},${good}}`, /same key twice/],
+			[`{"a":{"b":1,"\\u0062":2},${good}}`, /same key twice/],
+			[`{${deep},${good}}`, /nested too deeply/],
+		]) {
+			const r = rewriteSettingsText(text);
+			assert.match(r.error, error);
+			assert.equal(r.text, text);
+			assert.deepEqual(r.changes, []);
+		}
+		// Nothing to do: such a file is none of badi's business.
+		assert.equal(rewriteSettingsText('{"a":1,"a":2}').error, null);
+	});
+
+	it("__proto__ and other inherited names are plain keys", () => {
+		const text = `{"__proto__":${JSON.stringify(bash(sh("guard-bash")))},"hooks":{"__proto__":[{"hooks":[${JSON.stringify(sh("guard-bash"))}]}],"constructor":[{"matcher":"new","hooks":[]}],"PreToolUse":[{"__proto__":{"a":1},"hooks":[${JSON.stringify(sh("guard-bash"))}]}]}}`;
+		const r = rewriteSettingsText(text);
+		assert.equal(r.error, null);
+		assert.equal(r.changes.length, 1);
+		const last = text.lastIndexOf('"bash .claude');
+		assert.equal(
+			r.text,
+			text.slice(0, last) +
+				text
+					.slice(last)
+					.replace(
+						'"bash .claude/hooks/guard-bash.sh"',
+						JSON.stringify(hookCommand("guard-bash")),
+					),
+		);
+		assert.equal({}.a, undefined);
+	});
+
+	it("survives hooks of any shape", () => {
+		for (const hooks of [
+			null,
+			[],
+			"x",
+			{ PreToolUse: {} },
+			{ PreToolUse: [null, 1, { hooks: null }, { hooks: [null, "x", []] }] },
+			{
+				SessionStart: [null, { matcher: "new" }, { matcher: "new", hooks: [] }],
+			},
+			{ SessionStart: [{ matcher: "new", hooks: [null] }] },
+		]) {
+			const text = JSON.stringify({ hooks });
+			assert.deepEqual(rewriteSettingsText(text), {
+				text,
+				changes: [],
+				error: null,
+			});
+		}
+	});
+
+	it("a SessionStart group with anything else in it keeps its matcher", () => {
+		for (const extra of [command("echo mine"), sh("session-reset; id"), null]) {
+			const settings = {
+				hooks: {
+					SessionStart: [
+						{ matcher: "new", hooks: [sh("session-reset"), extra] },
+						{ matcher: "resumed", hooks: [rel("post-compact-resume")] },
+					],
+				},
+			};
+			const after = JSON.parse(
+				rewriteSettingsText(JSON.stringify(settings)).text,
+			).hooks.SessionStart;
+			assert.equal(after[0].matcher, "new");
+			assert.equal(after[0].hooks[0].command, hookCommand("session-reset"));
+			assert.deepEqual(after[0].hooks[1], extra);
+			assert.equal(after[1].matcher, "resume|compact");
+		}
+	});
+
+	it("changes a timeout only on a badi hook and only from an old template value", () => {
+		const hooks = [
+			now("guard-bash", 5000),
+			now("branch-guard", 4000),
+			now("branch-guard", 20),
+			command("npm run lint", 5000),
+		];
+		const after = JSON.parse(
+			rewriteSettingsText(JSON.stringify(bash(...hooks))).text,
+		).hooks.PreToolUse[0].hooks;
+		assert.deepEqual(
+			after.map((h) => h.timeout),
+			[30, 4000, 20, 5000],
+		);
+	});
+
+	it("does not point a registration at a script that is not in place", () => {
+		const text = JSON.stringify(bash(sh("guard-bash", 5000)));
+		assert.equal(rewriteSettingsText(text, () => false).text, text);
+	});
+});
+
+describe("badi update", () => {
+	it("moves an old project to the current hooks and says what it did", () => {
+		const s = sandbox();
+		mkdirSync(join(s.project, ".claude", "hooks"), { recursive: true });
+		writeFileSync(s.settings, LEGACY);
+		writeFileSync(
+			join(s.project, ".claude", "hooks", "guard-bash.sh"),
+			"# old\n",
+		);
+		const before = doctor(s);
+		assert.equal(before.status, 1);
+
+		const r = update(s);
+
+		assert.equal(r.status, 0, r.out);
+		assert.match(r.out, /Update complete!/);
+		assert.equal(
+			readFileSync(s.settings, "utf-8"),
+			rewriteSettingsText(LEGACY).text,
+		);
+		assert.ok(
+			r.out.includes(
+				`PreToolUse: guard-bash command: bash .claude/hooks/guard-bash.sh -> ${hookCommand("guard-bash")}`,
+			),
+			r.out,
+		);
+		assert.match(r.out, /SessionStart: matcher: new -> startup\|clear/);
+		assert.match(r.out, /guard-bash timeout: 5000 -> 30/);
+		assert.match(
+			r.out,
+			/hooks that never ran before will run.*dependency audit, which contacts the package registry once a day/,
+		);
+		assert.match(r.out, /old \.sh files .* no longer used and can be deleted/);
+		assert.match(r.out, /Available, not added: the inject-active-plan hook/);
+		assert.match(r.out, /Start a new Claude Code session/);
+		// The old script itself is left for the user to delete.
+		assert.ok(existsSync(join(s.project, ".claude", "hooks", "guard-bash.sh")));
+
+		// No script differed, so the directory exists for the settings alone.
+		const [name, ...more] = hookBackups(s);
+		assert.deepEqual(more, []);
+		const copy = join(s.backups, name, "settings.json");
+		assert.deepEqual(readdirSync(dirname(copy)), ["settings.json"]);
+		assert.equal(readFileSync(copy, "utf-8"), LEGACY);
+		if (POSIX) assert.equal(lstatSync(copy).mode & 0o777, 0o600);
+		assert.ok(r.out.includes(name), r.out);
+		assert.equal(
+			readFileSync(join(s.backups, ".gitignore"), "utf-8").includes("*"),
+			true,
+		);
+
+		const healthy = doctor(s);
+		assert.equal(healthy.status, 0, healthy.out);
+		assert.match(healthy.out, /OK {2}settings\.json calls the current hook/);
+	});
+
+	it("a second run changes nothing and saves nothing", () => {
+		const s = installed(LEGACY);
+		assert.equal(update(s).status, 0);
+		const once = snapshot(s.project);
+		const r = update(s);
+		assert.equal(r.status, 0, r.out);
+		assert.deepEqual(snapshot(s.project), once);
+		assert.match(r.out, /No new files added/);
+	});
+
+	it("uses one backup directory for the hook scripts and the settings", () => {
+		const s = installed(LEGACY);
+		const hook = join(s.project, ".claude", "hooks", "guard-bash.mjs");
+		writeFileSync(hook, "// stale\n");
+		assert.equal(update(s).status, 0);
+		const [name, ...more] = hookBackups(s);
+		assert.deepEqual(more, []);
+		assert.deepEqual(readdirSync(join(s.backups, name)).sort(), [
+			"guard-bash.mjs",
+			"settings.json",
+		]);
+	});
+
+	it("--dry-run prints the same list and writes nothing", () => {
+		const s = installed(LEGACY);
+		const before = snapshot(s.project);
+		const dry = update(s, "--dry-run");
+		assert.equal(dry.status, 0, dry.out);
+		assert.deepEqual(snapshot(s.project), before);
+		assert.match(dry.out, /would be brought up to date/);
+		const list = (out) => out.split("\n").filter((l) => l.includes(" -> "));
+		assert.ok(list(dry.out).length > 20);
+		assert.deepEqual(list(dry.out), list(update(s).out));
+	});
+
+	it("keeps the mode of settings.json", { skip: !POSIX }, () => {
+		const s = installed();
+		rmSync(s.settings);
+		writeFileSync(s.settings, LEGACY, { mode: 0o600 });
+		assert.equal(update(s).status, 0);
+		assert.equal(lstatSync(s.settings).mode & 0o777, 0o600);
+	});
+
+	it("an old hook in a form it does not know: warned by position, text not printed, exit 1", () => {
+		const secret = "marker-in-command";
+		const text = JSON.stringify(
+			bash(
+				sh("branch-guard", 3000),
+				command(
+					`bash .claude/hooks/guard-bash.sh --t=${secret} \u001b]0;x\u0007`,
+				),
+			),
+		);
+		const s = installed(text);
+		const r = update(s);
+		assert.equal(r.status, 1, r.out);
+		assert.match(r.out, /hooks\.PreToolUse\[0\]\.hooks\[1\] still runs an old/);
+		assert.match(r.out, /Update incomplete: \.claude\/settings\.json/);
+		assert.doesNotMatch(r.out, /Update complete!/);
+		assert.ok(!r.out.includes(secret));
+		assert.ok(!r.out.includes("\u001b]0;"));
+		const [known, unknown] = JSON.parse(readFileSync(s.settings, "utf-8")).hooks
+			.PreToolUse[0].hooks;
+		assert.deepEqual(known, now("branch-guard", 30));
+		assert.deepEqual(unknown, JSON.parse(text).hooks.PreToolUse[0].hooks[1]);
+		// Neither does the doctor, nor an event name.
+		writeFileSync(
+			s.settings,
+			`{"hooks":{"\\u001b]0;${secret}":[{"hooks":[${JSON.stringify(sh("guard-bash"))}]}]}}`,
+		);
+		for (const run of [update, doctor]) {
+			const again = run(s);
+			assert.equal(again.status, 1, again.out);
+			assert.ok(!again.out.includes(secret) && !again.out.includes("\u001b]"));
+		}
+	});
+
+	it("a relative command it does not know is a warning, not a failure", () => {
+		const s = installed(
+			JSON.stringify(bash(command("node .claude/hooks/guard-bash.mjs --x"))),
+		);
+		const r = update(s);
+		assert.equal(r.status, 0, r.out);
+		assert.match(r.out, /hooks\[0\] runs a badi hook by a relative path/);
+	});
+
+	it("says when a hook ended up registered twice", () => {
+		const s = installed(
+			JSON.stringify(bash(sh("guard-bash"), now("guard-bash"))),
+		);
+		assert.match(update(s).out, /registers guard-bash a second time/);
+	});
+
+	const unreadable = {
+		"invalid JSON": [`${LEGACY}}`, /is not valid JSON/],
+		"a byte order mark": [`\uFEFF${LEGACY}`, /byte order mark/],
+		"bytes that are not UTF-8": [
+			Buffer.concat([
+				Buffer.from(LEGACY.slice(0, -3)),
+				Buffer.from(',"x":"\xff"}', "latin1"),
+			]),
+			/is not valid JSON/,
+		],
+		"more than 1 MiB": [`${LEGACY}${" ".repeat(1024 * 1024)}`, /1 MiB/],
+		"a JSON list": ["[]", /does not hold a JSON object/],
+		"duplicate keys": [
+			`{"a":1,"a":2,${LEGACY.trim().slice(1)}`,
+			/same key twice/,
+		],
+	};
+	for (const [what, [content, message]] of Object.entries(unreadable)) {
+		it(`settings.json with ${what}: nothing written, exit 1`, () => {
+			const s = installed(content);
+			const before = snapshot(s.project);
+			const r = update(s);
+			assert.equal(r.status, 1, r.out);
+			assert.match(r.out, message);
+			assert.match(r.out, /Update incomplete/);
+			assert.deepEqual(snapshot(s.project), before);
+		});
+	}
+
+	it(
+		"settings.json that is a link or a directory: nothing read or written, exit 1",
+		LINKS,
+		() => {
+			const s = installed();
+			const theirs = join(s.outside, "theirs.json");
+			writeFileSync(theirs, LEGACY);
+			rmSync(s.settings);
+			symlinkSync(theirs, s.settings);
+			for (const args of [[], ["--force"], ["--dry-run"]]) {
+				const r = update(s, ...args);
+				assert.equal(r.status, 1, r.out);
+				assert.match(r.out, /\.claude\/settings\.json is a symbolic link/);
+				assert.equal(readFileSync(theirs, "utf-8"), LEGACY);
+				assert.ok(lstatSync(s.settings).isSymbolicLink());
+				assert.doesNotMatch(r.out, / -> node/);
+			}
+			assert.deepEqual(hookBackups(s), []);
+			assert.equal(doctor(s).status, 1);
+
+			rmSync(s.settings);
+			mkdirSync(s.settings);
+			const r = update(s);
+			assert.equal(r.status, 1, r.out);
+			assert.match(r.out, /settings\.json is not a regular file/);
+		},
+	);
+
+	it(
+		"a linked backups directory: settings.json is not changed, exit 1",
+		LINKS,
+		() => {
+			const s = installed(LEGACY);
+			rmSync(s.backups, { recursive: true, force: true });
+			symlinkSync(s.outside, s.backups);
+			for (const args of [["--dry-run"], []]) {
+				const r = update(s, ...args);
+				assert.equal(r.status, 1, r.out);
+				assert.match(r.out, /was not changed: the backup location/);
+				assert.equal(readFileSync(s.settings, "utf-8"), LEGACY);
+				assert.deepEqual(readdirSync(s.outside), []);
+			}
+		},
+	);
+
+	it("hook scripts that were not refreshed: settings.json is not pointed at them", () => {
+		const s = installed(LEGACY);
+		const hooks = join(s.project, ".claude", "hooks");
+		writeFileSync(join(hooks, "guard-bash.mjs"), "// newer\n");
+		writeFileSync(join(hooks, ".badi-hooks-version"), "999.0.0\n");
+		const r = update(s);
+		assert.equal(r.status, 1, r.out);
+		assert.match(r.out, /once the hook scripts could be refreshed/);
+		assert.equal(readFileSync(s.settings, "utf-8"), LEGACY);
+	});
+
+	it("the .sh files are not called unused while settings.local.json runs one", () => {
+		const s = installed(LEGACY);
+		writeFileSync(
+			join(s.project, ".claude", "settings.local.json"),
+			JSON.stringify(bash(sh("guard-bash"))),
+		);
+		assert.doesNotMatch(update(s).out, /can be deleted/);
+		const r = doctor(s);
+		assert.equal(r.status, 1);
+		assert.match(r.out, /settings\.local\.json: hooks\.PreToolUse\[0\]/);
+		assert.match(r.out, /edit by hand/);
+	});
+});
+
+describe("badi update --force", () => {
+	it("saves settings.json and CLAUDE.md before it overwrites them, and names both", () => {
+		const mine = '{"hooks":{},"env":{"A":"b"}}\n';
+		const s = installed(mine);
+		const claudeMd = join(s.project, "CLAUDE.md");
+		writeFileSync(claudeMd, "# my project\n");
+
+		const dry = update(s, "--force", "--dry-run");
+		assert.match(dry.out, /Would be overwritten.*settings\.json, CLAUDE\.md/);
+		assert.equal(readFileSync(claudeMd, "utf-8"), "# my project\n");
+		assert.deepEqual(hookBackups(s), []);
+
+		const r = update(s, "--force");
+		assert.equal(r.status, 0, r.out);
+		assert.match(r.out, /Overwritten: settings\.json, CLAUDE\.md/);
+		assert.match(
+			r.out,
+			/Overwritten, after a copy is saved: \.claude\/settings\.json, CLAUDE\.md/,
+		);
+		assert.equal(readFileSync(s.settings, "utf-8"), SHIPPED_TEXT);
+		const [name, ...more] = hookBackups(s);
+		assert.deepEqual(more, []);
+		const dir = join(s.backups, name);
+		assert.equal(readFileSync(join(dir, "settings.json"), "utf-8"), mine);
+		assert.equal(
+			readFileSync(join(dir, "CLAUDE.md"), "utf-8"),
+			"# my project\n",
+		);
+		if (POSIX) {
+			assert.equal(lstatSync(join(dir, "settings.json")).mode & 0o777, 0o600);
+		}
+		// Files that hold the package's content already need no copy.
+		assert.equal(update(s, "--force").status, 0);
+		assert.equal(hookBackups(s).length, 1);
+	});
+
+	it("overwrites nothing when the copies cannot be saved", LINKS, () => {
+		const s = installed('{"mine":true}\n');
+		symlinkSync(s.outside, s.backups);
+		const before = snapshot(s.project);
+		const r = update(s, "--force");
+		assert.equal(r.status, 1, r.out);
+		assert.deepEqual(snapshot(s.project), before);
+		assert.deepEqual(readdirSync(s.outside), []);
+	});
+
+	it("leaves no backup behind when a linked directory stops it", LINKS, () => {
+		const s = installed('{"mine":true}\n');
+		const dir = join(s.project, ".claude", "agents");
+		rmSync(dir, { recursive: true });
+		symlinkSync(s.outside, dir);
+		const before = snapshot(s.project);
+		const r = update(s, "--force");
+		assert.equal(r.status, 1, r.out);
+		assert.deepEqual(snapshot(s.project), before);
+	});
+
+	it("does not write through a linked CLAUDE.md", LINKS, () => {
+		const s = installed();
+		const theirs = join(s.outside, "x.md");
+		writeFileSync(theirs, "theirs");
+		rmSync(join(s.project, "CLAUDE.md"));
+		symlinkSync(theirs, join(s.project, "CLAUDE.md"));
+		const r = update(s, "--force");
+		assert.match(r.out, /CLAUDE\.md is a symbolic link: skipped/);
+		assert.equal(readFileSync(theirs, "utf-8"), "theirs");
+	});
+
+	it("qwen: saves its own settings and QWEN.md as well", () => {
+		const s = sandbox();
+		qwen.install({ target: s.project, src: SRC });
+		writeFileSync(join(s.project, ".qwen", "settings.json"), '{"mine":1}');
+		writeFileSync(join(s.project, "QWEN.md"), "# mine\n");
+		const r = qwen.update({ target: s.project, src: SRC, force: true });
+		assert.deepEqual(r.saved, [".qwen/settings.json", "QWEN.md"]);
+		assert.equal(
+			readFileSync(join(r.backupDir, "qwen-settings.json"), "utf-8"),
+			'{"mine":1}',
+		);
+		assert.equal(
+			readFileSync(join(r.backupDir, "QWEN.md"), "utf-8"),
+			"# mine\n",
+		);
+	});
+});
+
+describe("badi doctor", () => {
+	const check = (s, label) =>
+		claude
+			.doctor({ target: s.project })
+			.checks.find((c) => c.label.includes(label));
+
+	it("fails on every form of an old .sh hook and gives the fix", () => {
+		for (const hook of [
+			sh("guard-bash"),
+			command('bash "$CLAUDE_PROJECT_DIR"/.claude/hooks/guard-bash.sh'),
+			{
+				type: "command",
+				command: "bash",
+				args: [".claude/hooks/guard-bash.sh"],
+			},
+		]) {
+			const s = installed(JSON.stringify(bash(hook)));
+			const c = check(s, "not the old .sh ones");
+			assert.equal(c.status, "fail");
+			assert.match(c.detail[0], /hooks\.PreToolUse\[0\]\.hooks\[0\]/);
+		}
+		const s = installed(LEGACY);
+		const r = doctor(s);
+		assert.equal(r.status, 1);
+		assert.ok(
+			r.out.includes(
+				"fix: badi update  (rewrites the old hook commands; a copy of settings.json is saved first)",
+			),
+			r.out,
+		);
+	});
+
+	it("does not take a user's own .sh hook for one of badi's", () => {
+		const s = installed(
+			JSON.stringify(bash(command("bash .claude/hooks/my-guard-bash.sh"))),
+		);
+		assert.equal(check(s, "not the old .sh ones").status, "pass");
+	});
+
+	it("warns about relative commands, dead matchers and old timeouts, with the place", () => {
+		const s = installed(TEMPLATES["v1.30.0"].text);
+		for (const [label, line] of [
+			["anchored", /relative path/],
+			["SessionStart matchers", /"new", which never matches/],
+			["timeouts are in seconds", /timeout of 5000/],
+		]) {
+			const c = check(s, label);
+			assert.equal(c.status, "warn", label);
+			assert.match(c.detail.join("\n"), line);
+			assert.match(c.detail.join("\n"), /fix: badi update/);
+		}
+		assert.equal(doctor(s).status, 0);
+	});
+
+	it("never passes silently when no guard is registered", () => {
+		for (const settings of [
+			{},
+			{ hooks: {} },
+			bash(command("npm run lint")),
+			{
+				hooks: {
+					PreToolUse: [
+						{
+							matcher: "Write",
+							hooks: [now("guard-bash"), now("branch-guard")],
+						},
+					],
+				},
+			},
+		]) {
+			const s = installed(JSON.stringify(settings));
+			const c = check(s, "registered for the Bash tool");
+			assert.equal(c.status, "warn");
+			assert.match(c.detail.join("\n"), /not running in this project unless/);
+			assert.match(
+				c.detail.join("\n"),
+				/user level or through the badi plugin/,
+			);
+		}
+		const s = installed();
+		rmSync(s.settings);
+		assert.equal(check(s, "registered for the Bash tool").status, "warn");
+	});
+
+	it("finds guards in settings.local.json and in other spellings", () => {
+		const s = installed("{}");
+		writeFileSync(
+			join(s.project, ".claude", "settings.local.json"),
+			JSON.stringify(
+				bash(
+					command('node "$CLAUDE_PROJECT_DIR"/.claude/hooks/guard-bash.mjs'),
+					{
+						type: "command",
+						command: "node",
+						// biome-ignore lint/suspicious/noTemplateCurlyInString: the placeholder of Claude Code
+						args: ["${CLAUDE_PROJECT_DIR}/.claude/hooks/branch-guard.mjs"],
+					},
+				),
+			),
+		);
+		assert.equal(check(s, "registered for the Bash tool").status, "pass");
+	});
+
+	it("reads matchers the way Claude Code does", () => {
+		const covers = (matcher) =>
+			missingGuards([
+				{
+					hooks: {
+						PreToolUse: [
+							{ matcher, hooks: [now("guard-bash"), now("branch-guard")] },
+						],
+					},
+				},
+			]).length === 0;
+		for (const m of [
+			undefined,
+			"",
+			"*",
+			"Bash",
+			"Edit | Bash",
+			"Edit,Bash",
+			"^Ba",
+		]) {
+			assert.equal(covers(m), true, String(m));
+		}
+		for (const m of ["bash", "BashOutput", "Edit", "(", "^Edit$", 5]) {
+			assert.equal(covers(m), false, String(m));
+		}
+	});
+
+	it("warns when hooks are switched off", () => {
+		const s = installed(JSON.stringify({ ...SHIPPED, disableAllHooks: true }));
+		assert.equal(check(s, "disableAllHooks").status, "warn");
+	});
+});
+
+describe("qwen", () => {
+	const LABEL = /registered for the shell tool/;
+
+	it("doctor warns about a settings file without the guards and prints the block", () => {
+		const s = sandbox();
+		const file = join(s.project, ".qwen", "settings.json");
+		mkdirSync(dirname(file));
+		const mine = '{"permissions":{},"$version":3}';
+		writeFileSync(file, mine);
+		qwen.update({ target: s.project, src: SRC });
+		assert.equal(readFileSync(file, "utf-8"), mine, "no automatic merge");
+
+		const find = () =>
+			qwen
+				.doctor({ target: s.project })
+				.checks.find((c) => LABEL.test(c.label));
+		const c = find();
+		assert.equal(c.status, "warn");
+		const block = JSON.parse(c.detail.slice(c.detail.indexOf("{")).join("\n"));
+		assert.equal(block.matcher, "run_shell_command");
+		writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [block] } }));
+		assert.equal(find().status, "pass");
+	});
+
+	it("passes on a fresh install", () => {
+		const s = sandbox();
+		qwen.install({ target: s.project, src: SRC });
+		const { checks } = qwen.doctor({ target: s.project });
+		assert.equal(checks.find((c) => LABEL.test(c.label)).status, "pass");
+	});
+
+	it("writes timeouts in milliseconds, which every Qwen Code version reads alike", () => {
+		const { hooks } = translateSettings(SHIPPED);
+		const all = surveyHooks({ hooks }).map((h) => h.hook.timeout);
+		assert.ok(all.length > 10);
+		assert.ok(all.every((t) => t >= 15000));
+		const old = translateSettings(bash(now("guard-bash", 5000))).hooks;
+		assert.equal(old.PreToolUse[0].hooks[0].timeout, 5000);
+	});
+});
+
+describe("harness adapters do not write through links", LINKS, () => {
+	const cases = [
+		[claude, "CLAUDE.md"],
+		[cursor, ".cursor/rules/badi-main.mdc"],
+		[cursor, ".cursor/mcp.json"],
+		[gemini, "GEMINI.md"],
+		[gemini, ".gemini/settings.json"],
+		[windsurf, ".windsurfrules"],
+		[agents, "AGENTS.md"],
+		[qwen, "QWEN.md"],
+		[qwen, ".qwen/settings.json"],
+	];
+	const quietly = (fn) => {
+		const log = console.log;
+		console.log = () => {};
+		try {
+			return fn();
+		} finally {
+			console.log = log;
+		}
+	};
+	const RUNS = [
+		["install", false],
+		["install", true],
+		["update", false],
+		["update", true],
+	];
+
+	for (const [harness, file] of cases) {
+		it(`${harness.id}: a link at ${file} is left alone`, () => {
+			for (const [method, force] of RUNS) {
+				for (const dangling of [true, false]) {
+					const s = sandbox();
+					const link = join(s.project, ...file.split("/"));
+					const theirs = join(s.outside, "theirs");
+					if (!dangling) writeFileSync(theirs, "theirs");
+					mkdirSync(dirname(link), { recursive: true });
+					symlinkSync(theirs, link);
+					const before = snapshot(s.outside);
+					quietly(() =>
+						harness[method]({ target: s.project, src: SRC, force }),
+					);
+					assert.deepEqual(snapshot(s.outside), before);
+					assert.ok(lstatSync(link).isSymbolicLink());
+				}
+			}
+		});
+	}
+
+	for (const [harness, dir] of [
+		[cursor, ".cursor"],
+		[cursor, ".cursor/commands"],
+		[gemini, ".gemini"],
+		[qwen, ".qwen"],
+		[qwen, ".qwen/agents"],
+		[qwen, ".qwen/commands"],
+	]) {
+		it(`${harness.id}: a linked ${dir} stops it before anything is written`, () => {
+			for (const [method, force] of RUNS) {
+				const s = sandbox();
+				const link = join(s.project, ...dir.split("/"));
+				mkdirSync(dirname(link), { recursive: true });
+				symlinkSync(s.outside, link);
+				const before = snapshot(s.project);
+				assert.throws(
+					() => harness[method]({ target: s.project, src: SRC, force }),
+					{ code: "LINK" },
+				);
+				assert.deepEqual(readdirSync(s.outside), []);
+				assert.deepEqual(snapshot(s.project), before);
+			}
+		});
+	}
+
+	it("claude: no seed file is written through a linked workspace or a link at its name", () => {
+		for (const [method, force] of RUNS) {
+			const s = sandbox();
+			const dot = join(s.project, ".claude");
+			mkdirSync(dot);
+			symlinkSync(s.outside, join(dot, "workspace"));
+			symlinkSync(join(s.outside, "gone.md"), join(dot, "memory.md"));
+			quietly(() => claude[method]({ target: s.project, src: SRC, force }));
+			assert.deepEqual(readdirSync(s.outside), []);
+			// The rest of the install is there, security fixes included.
+			assert.ok(existsSync(join(dot, "hooks", "guard-bash.mjs")));
+			assert.ok(existsSync(join(dot, "knowledge-base.md")));
+		}
+	});
+});

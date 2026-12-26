@@ -19,26 +19,31 @@ process.on("unhandledRejection", _badiFailSafe);
 // Two stages: the first looks at the raw text and the branch that is checked
 // out, and what it refuses stays refused. The second reads the command
 // (analyzeCommand in _util.mjs), judges a push by the branch it goes to, and can
-// only refuse more.
+// only refuse more; a command too long for it to finish is refused as well.
 
-import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+	aliasCommands,
 	analyzeCommand,
 	appendLog,
-	branchOf,
+	askGit,
 	effectiveBranchForCommit,
+	FORCE_PUSH_RULE,
 	gitCall,
 	incidentLine,
 	isGitCommit,
 	isProtectedBranch,
+	isTooMuch,
 	logPath,
 	pushPlan,
 	readStdinJson,
+	repositoryOf,
 	resolveTargetDir,
+	startBudget,
 	stripHeredocs,
 	switchTarget,
+	TOO_MUCH_REASON,
 	UNKNOWN,
 	writeDecision,
 } from "./_util.mjs";
@@ -46,9 +51,11 @@ import {
 const input = await readStdinJson();
 const command = input.tool_input?.command || "";
 if (!command) process.exit(0);
+startBudget();
 
 const baseDir = input.cwd || process.cwd();
 const NO_COMMITS = ["main", "master", "production"];
+const currentBranchOf = (dir) => askGit(dir, "branch", "--show-current");
 
 const refusal = (entry, reason) => ({ entry, reason });
 
@@ -69,12 +76,12 @@ const refuseCommit = (branch) =>
 function judgeText() {
 	// Evaluate the repo the command actually targets (cd/git -C), not just the
 	// hook's own cwd — and ignore heredoc bodies when scanning for operations.
-	const baseBranch = branchOf(resolveTargetDir(command, baseDir));
+	const baseBranch = currentBranchOf(resolveTargetDir(command, baseDir));
 	const scan = stripHeredocs(command);
 
 	// Force push: block on main/master/release/* branches
 	// --force | --force-with-lease | -f flag (finding #8).
-	if (/git\s+push.*(--force\b|\s-f\b)/.test(scan)) {
+	if (FORCE_PUSH_RULE.test(scan)) {
 		if (
 			baseBranch === "main" ||
 			baseBranch === "master" ||
@@ -99,26 +106,13 @@ function judgeText() {
 
 // ─── Stage 2: what each git command in it does ───
 
-function git(dir, ...args) {
-	try {
-		return execFileSync("git", args, {
-			cwd: dir,
-			encoding: "utf-8",
-			stdio: ["ignore", "pipe", "ignore"],
-		}).trim();
-	} catch {
-		return "";
-	}
-}
-
 // The branch of each repository as of the command being looked at: a
 // `git switch -c` earlier in the same command line has taken effect by then.
 const branches = new Map();
-const keyOf = (dir) => git(dir, "rev-parse", "--show-toplevel") || dir;
 
 function branchAt(dir) {
-	const key = keyOf(dir);
-	if (!branches.has(key)) branches.set(key, branchOf(dir));
+	const key = repositoryOf(dir);
+	if (!branches.has(key)) branches.set(key, currentBranchOf(dir));
 	return branches.get(key);
 }
 
@@ -127,14 +121,20 @@ function followSwitch(call) {
 	if (!target || target.name === "HEAD" || target.name === "@") return;
 	const { dir } = call;
 	let { name } = target;
-	if (name === "-") name = git(dir, "rev-parse", "--abbrev-ref", "@{-1}");
+	if (name === "-") name = askGit(dir, "rev-parse", "--abbrev-ref", "@{-1}");
 	// `git checkout README.md` restores a file and stays on the branch.
 	const restores =
 		call.sub === "checkout" &&
 		!target.created &&
 		existsSync(resolve(dir, name)) &&
-		!git(dir, "for-each-ref", `refs/heads/${name}`, `refs/remotes/*/${name}`);
-	if (!restores) branches.set(keyOf(dir), name.replace(/^refs\/heads\//, ""));
+		!askGit(
+			dir,
+			"for-each-ref",
+			`refs/heads/${name}`,
+			`refs/remotes/*/${name}`,
+		);
+	if (!restores)
+		branches.set(repositoryOf(dir), name.replace(/^refs\/heads\//, ""));
 }
 
 function judgePush({ dir, texts }) {
@@ -174,13 +174,18 @@ function judgePush({ dir, texts }) {
 
 function judgeCommands() {
 	let merged = false;
+	const isPush = (call) => call?.sub === "push" || call?.sub === "send-pack";
 	for (const cmd of analyzeCommand(command, baseDir)) {
 		const call = gitCall(cmd);
 		if (!call) continue;
-		if (call.sub === "push") {
-			const refused = judgePush(call);
+		// `git pf` is a push as well when `pf` is an alias for one.
+		const meant = aliasCommands(call).map((alias) => gitCall(alias.cmd));
+		for (const push of [call, ...meant].filter(isPush)) {
+			const refused = judgePush(push);
 			if (refused) return refused;
-		} else if (call.sub === "merge") {
+		}
+		if (isPush(call)) continue;
+		if (call.sub === "merge") {
 			merged ||= !/^--(abort|quit)$/.test(call.texts[0] ?? "");
 		} else if (call.sub === "commit") {
 			// Do not block merge commits: this one concludes the merge before it.
@@ -197,8 +202,11 @@ let refused = judgeText();
 if (!refused) {
 	try {
 		refused = judgeCommands();
-	} catch {
-		// It cannot be read: the decision of stage 1 stands.
+	} catch (e) {
+		// It cannot be read: the decision of stage 1 stands. Unless there is just
+		// too much of it to say that it does no harm.
+		if (isTooMuch(e))
+			refused = refusal(`too much to check: ${command}`, TOO_MUCH_REASON);
 	}
 }
 if (refused) {

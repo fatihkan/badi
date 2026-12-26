@@ -3,7 +3,7 @@ name: expo-router
 description: File-based routing with Expo Router, dynamic routes, layout hierarchy, deep linking, and navigation patterns. Triggers on expo-router, file-based routing, app dizini, _layout.tsx, [id].tsx, deep linking, expo-linking, tab navigation, stack navigation, drawer, prefetch, parallel routes, redirects, navigation, useRouter, useLocalSearchParams.
 license: MIT
 compatibility: Works with Claude Code
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: badi
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/expo-router

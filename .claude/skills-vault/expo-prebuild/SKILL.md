@@ -3,7 +3,7 @@ name: expo-prebuild
 description: Managed-to-bare transition with Expo prebuild, the ios/android directories, .easignore, native-upgrade discipline, and custom-mod application order. Triggers on expo prebuild, prebuild, managed to bare, bare workflow, native upgrade, ios android directory, easignore, prebuild cache, eject, sync native, native code generation.
 license: MIT
 compatibility: Works with Claude Code
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: badi
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/expo-prebuild

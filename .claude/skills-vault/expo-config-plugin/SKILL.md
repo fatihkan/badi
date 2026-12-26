@@ -3,7 +3,7 @@ name: expo-config-plugin
 description: Writing Expo config plugins, withInfoPlist, withAndroidManifest, withDangerousMod, mod compose, plugin testing, and registration in app.config.ts. Triggers on config plugin, with-plugin, withInfoPlist, withAndroidManifest, withDangerousMod, withEntitlementsPlist, withGradleProperties, mod, native config, expo plugin, plugin test, app.config plugin.
 license: MIT
 compatibility: Works with Claude Code
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: badi
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/expo-config-plugin

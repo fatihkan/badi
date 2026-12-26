@@ -26,6 +26,10 @@ Activates when the user issues any of:
 
 File: `security-report/diff-report.md`
 
+A finding about a secret reports file, line and kind only, never the value, in the report
+and in the PR comment. Leave the diff hunk out of such a finding, and replace a secret in
+any other hunk with `[REDACTED]`. Recommend adding `security-report/` to `.gitignore`.
+
 ## Phase 1: Change Detection
 
 ### Git Diff Extraction
@@ -188,7 +192,7 @@ Apply a lightweight version of sc-verifier logic:
 - **File:** {path}:{line}
 - **Diff Context:**
 ```diff
-{relevant diff hunk}
+{relevant diff hunk, with any secret value replaced by [REDACTED]}
 ```
 - **Description:** {what's wrong}
 - **Remediation:** {how to fix before merging}

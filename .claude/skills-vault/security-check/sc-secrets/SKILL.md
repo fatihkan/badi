@@ -111,6 +111,18 @@ STRIPE_KEY = "sk_live_EXAMPLE_PROD_KEY"
 - **Medium:** API keys with limited scope, internal service credentials, publishable keys misidentified as secret
 - **Low:** Test/sandbox keys, example/placeholder values, keys in documentation
 
+## Secret Handling
+
+Report **file, line and kind only, never the value**, in every artifact and in the
+conversation:
+
+- Do not write the value in full, shortened, encoded or hashed, and do not quote the source
+  line. The reader opens the file at the given line.
+- When searching with a shell command, print file names and line numbers only
+  (`grep -rlE`, or cut the match off after `file:line`).
+- Never call a service with the secret to test whether it works.
+- Results go to `security-report/`; recommend adding that directory to `.gitignore`.
+
 ## Output Format
 
 ### Finding: SECRET-{NNN}
@@ -119,7 +131,7 @@ STRIPE_KEY = "sk_live_EXAMPLE_PROD_KEY"
 - **Confidence:** 0-100
 - **File:** file/path:line
 - **Vulnerability Type:** CWE-798 (Hardcoded Credentials) | CWE-321 (Hard-coded Cryptographic Key)
-- **Description:** {Service} {key type} found hardcoded in source code.
+- **Description:** {Service} {key type} found hardcoded in source code. (Kind only: no value, no source line.)
 - **Impact:** Unauthorized access to {service}, data breach, financial loss, account compromise.
 - **Remediation:** Move secret to environment variable or secrets manager. Rotate the exposed key immediately.
 - **References:** https://cwe.mitre.org/data/definitions/798.html

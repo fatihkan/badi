@@ -12,7 +12,7 @@ function showHelp() {
 	console.log(chalk.bold("Commands:"));
 	console.log(`  ${chalk.cyan("init")}      Configure the project with Badi`);
 	console.log(
-		`  ${chalk.cyan("update")}    Add new files and keep the hook scripts current (preserves other files)`,
+		`  ${chalk.cyan("update")}    Add new files, keep the hook scripts and their registration current`,
 	);
 	console.log(`  ${chalk.cyan("doctor")}    Validate the Badi installation`);
 	console.log(`  ${chalk.cyan("list")}      List available components`);
@@ -148,10 +148,16 @@ function showHelp() {
 	console.log("");
 	console.log(chalk.bold("Update Options:"));
 	console.log(
-		"  (no option)           Add new files, keep the hook scripts current",
+		"  (no option)           Add new files, keep the hook scripts current, bring old hook",
 	);
 	console.log(
-		"  --force               Also overwrite commands, agents and settings.json",
+		"                        commands in settings.json up to date (a copy is saved)",
+	);
+	console.log(
+		"  --force               Also overwrite commands, agents, settings.json and CLAUDE.md",
+	);
+	console.log(
+		"                        (copies of the last two are saved in .claude/backups/)",
 	);
 	console.log(
 		"                        (memory, workspace, knowledge-base files are preserved)",
@@ -169,7 +175,12 @@ function showHelp() {
 	console.log("  --mcp            MCP server usage (v1.29+, transcript-based)");
 	console.log("");
 	console.log(chalk.bold("Doctor Subcommands (v1.28+):"));
-	console.log("  badi doctor                 Audit the full Badi installation");
+	console.log(
+		"  badi doctor                 Audit the full Badi installation, including",
+	);
+	console.log(
+		"                              whether settings.json runs the current hooks",
+	);
 	console.log("  badi doctor help            Help-drift checker (for CI)");
 	console.log("    --format json             JSON output (for CI parsing)");
 	console.log(

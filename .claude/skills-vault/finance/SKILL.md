@@ -3,7 +3,7 @@ name: finance
 description: Budget planning, cash flow management, financial modeling, reporting, tax strategy, investment analysis, and fundraising skills. Spreadsheet models, P&L, balance sheets. Triggers on: finance, budget, cash flow, financial model, P&L, balance sheet, fundraising, valuation, accounting.
 license: MIT
 compatibility: Works with Claude Code, Cursor, or any compatible AI coding agent.
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: fatihkan
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/finance

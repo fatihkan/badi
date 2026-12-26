@@ -3,7 +3,7 @@ name: testing
 description: Software test strategy, test automation, performance testing, security testing, and quality assurance skills. Jest, Pytest, Playwright, Cypress, k6, security regression. Triggers on: testing, test automation, Jest, Playwright, Cypress, performance test, load test, QA, regression test, test strategy.
 license: MIT
 compatibility: Works with Claude Code, Cursor, or any compatible AI coding agent.
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: fatihkan
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/testing

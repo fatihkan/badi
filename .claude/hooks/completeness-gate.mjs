@@ -17,6 +17,19 @@ process.on("unhandledRejection", _badiFailSafe);
 import { basename } from "node:path";
 import { readStdinJson, writeDecision } from "./_util.mjs";
 
+/**
+ * /eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+/ in linear time: every run of token
+ * characters is looked at once, wherever in it the token starts.
+ */
+function hasJwt(text) {
+	const run = /(?<![a-zA-Z0-9_-])([a-zA-Z0-9_-]+)\.(?=eyJ[a-zA-Z0-9_-])/g;
+	for (const [, head] of text.matchAll(run)) {
+		const at = head.indexOf("eyJ");
+		if (at >= 0 && at + 3 < head.length) return true;
+	}
+	return false;
+}
+
 const input = await readStdinJson();
 const toolName = input.tool_name || "";
 const filePath = input.tool_input?.file_path || input.tool_input?.path || "";
@@ -50,8 +63,7 @@ if (!fileName.startsWith(".env")) {
 		/AKIA[A-Z0-9]{16}/,
 		// Slack
 		/xox[bpsar]-[a-zA-Z0-9-]+/,
-		// JWT
-		/eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+/,
+		{ test: hasJwt },
 		// GitLab PAT
 		/glpat-[a-zA-Z0-9_-]{20,}/,
 		// Google API key

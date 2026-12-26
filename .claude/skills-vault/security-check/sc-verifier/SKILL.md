@@ -27,6 +27,9 @@ All files matching `security-report/*-results.md`
 - `TRIAGE.json` + `TRIAGE.md` at the **project root** (v1.34+) — harness-compatible
   triage verdicts, see Step 10
 
+A finding about a secret keeps file, line and kind only, never the value, in all three
+files. If an input file contains a value, replace it with `[REDACTED]`.
+
 ## Verification Process
 
 ### Step 1: Finding Collection

@@ -77,8 +77,15 @@ describe("bundler: enrichSkill", () => {
 		assert.ok(r.enriched.includes("metadata.homepage"));
 		assert.ok(r.enriched.includes("metadata.badi-version"));
 		assert.equal(r.meta.license, "MIT");
+		assert.equal(r.meta["allowed-tools"], "Read Grep Glob");
 		assert.equal(r.meta.metadata.author, "fatihkan");
 		assert.match(r.meta.metadata.homepage, /badi-skills.*empty-skill/);
+	});
+
+	it("keeps an existing wide allowed-tools but warns about it", () => {
+		const r = enrichSkill(COMPLETE_SKILL, "complete-thing");
+		assert.equal(r.meta["allowed-tools"], "Read Write");
+		assert.match(r.warnings.join("\n"), /pre-approves Write /);
 	});
 
 	it("enriches name when missing from frontmatter", () => {

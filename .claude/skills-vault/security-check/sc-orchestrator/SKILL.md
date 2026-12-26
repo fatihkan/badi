@@ -32,7 +32,22 @@ Before starting a scan:
    - **Rescan all**: Delete existing reports and run full scan
    - **Scan changed files only**: Use diff mode (delegates to `sc-diff-report`)
 3. If it does not exist, create `security-report/` directory
-4. Log scan start time
+4. Check that git ignores `security-report/`, `VULN-FINDINGS.*` and `TRIAGE.*`; if not,
+   tell the user and offer to add them to `.gitignore` before anything is written
+5. Log scan start time
+
+## Secret Handling (all phases)
+
+Give this rule to every subagent. It applies to every artifact (`security-report/*`,
+`VULN-FINDINGS.*`, `TRIAGE.*`), to PR comments and to messages to the user:
+
+- A finding about a secret reports **file, line and kind only** (for example "Stripe live
+  key"), never the value. Do not write it in full, shortened, encoded or hashed.
+- If a code snippet, diff hunk, title, description or exploit scenario of any finding
+  would contain a secret, replace the value with `[REDACTED]`.
+- Never call a service with a found secret to test whether it works.
+- If a subagent result contains a value anyway, redact that file before the next phase
+  reads it.
 
 ## Phase 1: Reconnaissance
 
@@ -261,6 +276,6 @@ During execution, report progress to the user at these milestones:
 The four project-root artifacts form the harness-compatible chain
 `THREAT_MODEL.md → VULN-FINDINGS.json/.md → TRIAGE.json/.md` (the optional
 `THREAT_MODEL.md` head is produced by the `pentest-threat-model` skill).
-Recommend adding the generated `VULN-FINDINGS.*` and `TRIAGE.*` files to the
-target project's `.gitignore`; `THREAT_MODEL.md` is a durable design document
+Recommend adding the generated `security-report/` directory and the
+`VULN-FINDINGS.*` and `TRIAGE.*` files to the target project's `.gitignore`; `THREAT_MODEL.md` is a durable design document
 and is usually committed.

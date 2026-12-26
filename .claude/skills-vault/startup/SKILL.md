@@ -3,7 +3,7 @@ name: startup
 description: Idea validation, MVP development, team building, fundraising preparation, and growth strategy skills for every stage of the startup journey. Pre-seed through Series A. Triggers on: startup, MVP, validation, founder, fundraising, pitch deck, term sheet, growth, PMF, accelerator.
 license: MIT
 compatibility: Works with Claude Code, Cursor, or any compatible AI coding agent.
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: fatihkan
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/startup

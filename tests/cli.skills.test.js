@@ -6,7 +6,10 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
+	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -150,5 +153,151 @@ describe("badi skills", () => {
 			assert.equal(e.status, 1);
 			assert.match(e.stderr || e.stdout, /skills-vault not found/);
 		}
+	});
+});
+
+// .claude/skills is project content and can be a link in the repository:
+// `clear` used to delete every directory behind it.
+describe("badi skills and links", {
+	skip: process.platform === "win32",
+}, () => {
+	let cwd;
+	let outside;
+	beforeEach(() => {
+		cwd = setupFixture();
+		outside = mkdtempSync(join(tmpdir(), "badi-skills-outside-"));
+		for (const name of ["photos", "seo"]) {
+			mkdirSync(join(outside, name));
+			writeFileSync(join(outside, name, "keep.txt"), "keep");
+		}
+	});
+	afterEach(() => {
+		rmSync(cwd, { recursive: true, force: true });
+		rmSync(outside, { recursive: true, force: true });
+	});
+	const intact = () => {
+		assert.deepEqual(readdirSync(outside).sort(), ["photos", "seo"]);
+		for (const name of ["photos", "seo"]) {
+			assert.deepEqual(readdirSync(join(outside, name)), ["keep.txt"]);
+		}
+	};
+	const refused = (args) =>
+		assert.throws(
+			() =>
+				execFileSync("node", [CLI, "skills", ...args], {
+					cwd,
+					encoding: "utf-8",
+					timeout: 10000,
+					stdio: "pipe",
+				}),
+			(e) => e.status === 1 && /is a symbolic link/.test(e.stderr),
+		);
+
+	it("a linked .claude/skills is refused by add, remove and clear", () => {
+		const active = join(cwd, ".claude", "skills");
+		rmSync(active, { recursive: true });
+		symlinkSync(outside, active);
+		for (const args of [["add", "marketing"], ["remove", "seo"], ["clear"]]) {
+			refused(args);
+			intact();
+		}
+	});
+
+	it("a linked .claude/skills is refused by auto-install", () => {
+		const active = join(cwd, ".claude", "skills");
+		rmSync(active, { recursive: true });
+		symlinkSync(outside, active);
+		mkdirSync(join(cwd, ".claude", "skills-vault", "design"));
+		writeFileSync(
+			join(cwd, "package.json"),
+			JSON.stringify({ dependencies: { react: "^18" } }),
+		);
+		refused(["auto-install", "--yes"]);
+		intact();
+	});
+
+	it("remove takes away a linked entry, not what it points to", () => {
+		symlinkSync(join(outside, "seo"), join(cwd, ".claude", "skills", "seo"));
+		run(["skills", "remove", "seo"], cwd);
+		assert.deepEqual(readdirSync(join(cwd, ".claude", "skills")), []);
+		intact();
+	});
+
+	it("add refuses a skill that holds a link and leaves nothing behind", () => {
+		symlinkSync(
+			join(outside, "seo", "keep.txt"),
+			join(cwd, ".claude", "skills-vault", "seo", "z.txt"),
+		);
+		refused(["add", "seo"]);
+		assert.deepEqual(readdirSync(join(cwd, ".claude", "skills")), []);
+	});
+
+	it("add copies subdirectories", () => {
+		const sub = join(cwd, ".claude", "skills-vault", "seo", "sub");
+		mkdirSync(sub);
+		writeFileSync(join(sub, "a.md"), "a");
+		run(["skills", "add", "seo"], cwd);
+		const copy = join(cwd, ".claude", "skills", "seo");
+		assert.equal(readFileSync(join(copy, "sub", "a.md"), "utf-8"), "a");
+		assert.deepEqual(readdirSync(copy).sort(), ["SKILL.md", "sub"]);
+	});
+});
+
+describe("badi skills auto with an entry from an older badi", () => {
+	const old = {
+		type: "command",
+		command: "bash .claude/hooks/skill-router.sh",
+	};
+	let cwd;
+	let file;
+	const read = () => JSON.parse(readFileSync(file, "utf-8"));
+	beforeEach(() => {
+		cwd = setupFixture();
+		file = join(cwd, ".claude", "settings.json");
+	});
+	afterEach(() => rmSync(cwd, { recursive: true, force: true }));
+
+	it("status shows it, on adds no second one, off removes it", () => {
+		for (const command of [
+			old.command,
+			"node .claude/hooks/skill-router.mjs",
+		]) {
+			const settings = {
+				hooks: {
+					UserPromptSubmit: [{ matcher: "*", hooks: [{ ...old, command }] }],
+				},
+			};
+			writeFileSync(file, JSON.stringify(settings));
+			assert.match(
+				run(["skills", "auto", "status"], cwd),
+				/ACTIVE[\s\S]*badi update/,
+			);
+			assert.match(run(["skills", "auto", "on"], cwd), /badi update/);
+			assert.deepEqual(read(), settings);
+			run(["skills", "auto", "off"], cwd);
+			assert.deepEqual(read(), { hooks: {} });
+		}
+	});
+
+	it("off keeps other hooks of the same group", () => {
+		const mine = { type: "command", command: "echo mine" };
+		writeFileSync(
+			file,
+			JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [mine, old] }] } }),
+		);
+		run(["skills", "auto", "off"], cwd);
+		assert.deepEqual(read(), {
+			hooks: { UserPromptSubmit: [{ hooks: [mine] }] },
+		});
+	});
+
+	it("on registers the current command with a timeout in seconds", () => {
+		run(["skills", "auto", "on"], cwd);
+		const [hook] = read().hooks.UserPromptSubmit[0].hooks;
+		assert.equal(
+			hook.command,
+			'node "$CLAUDE_PROJECT_DIR/.claude/hooks/skill-router.mjs"',
+		);
+		assert.equal(hook.timeout, 30);
 	});
 });

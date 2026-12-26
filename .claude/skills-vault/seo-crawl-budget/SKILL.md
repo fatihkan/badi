@@ -3,7 +3,7 @@ name: seo-crawl-budget
 description: A 6-24 hour indexing methodology for low-competition long-tail keywords. A 20-article campaign, a cyclic internal-link matrix, manual Search Console triggering. Triggers on: crawl budget, crawl butcesi, long-tail, long tail, indexleme, search console, internal linking, ic linkleme, sitemap, hizli index, fast indexing, SEO kampanya, kampanya plani.
 license: MIT
 compatibility: Works with Claude Code, Cursor, or any compatible AI coding agent.
-allowed-tools: Read Write Edit Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: fatihkan
   homepage: https://github.com/fatihkan/badi/tree/main/.claude/skills-vault/seo-crawl-budget

@@ -106,7 +106,29 @@ describe("marketplace-manifest generator", () => {
 		for (const block of allHooks) {
 			for (const h of block.hooks) {
 				assert.match(h.command, /CLAUDE_PLUGIN_ROOT/);
-				assert.match(h.command, /\.mjs$/);
+				assert.match(h.command, /\.mjs"$/);
+			}
+		}
+	});
+
+	it("every generated hook command quotes its path and has a timeout in seconds", () => {
+		// Unquoted, a space in the plugin directory splits the path: node finds
+		// no script, and a guard that cannot start blocks nothing.
+		const onDisk = JSON.parse(
+			readFileSync(join(PKG_ROOT, ".claude-plugin", "plugin.json"), "utf-8"),
+		);
+		const generated = buildPluginManifest({ pkg: PKG, claudeDir: TEMPLATE });
+		for (const manifest of [generated, onDisk]) {
+			const hooks = Object.values(manifest.hooks)
+				.flat()
+				.flatMap((group) => group.hooks);
+			assert.equal(hooks.length, 3);
+			for (const h of hooks) {
+				assert.match(
+					h.command,
+					/^node "\$\{CLAUDE_PLUGIN_ROOT\}\/\.claude\/hooks\/[a-z-]+\.mjs"$/,
+				);
+				assert.ok(h.timeout >= 15 && h.timeout <= 600, h.command);
 			}
 		}
 	});
