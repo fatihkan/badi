@@ -215,7 +215,10 @@ describe("badi update", () => {
 		const res = run(["update", "--target", TMP, "--force"]);
 
 		assert.equal(res.status, 0, res.out);
-		assert.match(res.out, /Overwritten: settings\.json/);
+		assert.match(
+			res.out,
+			/Overwritten, your own edits included[\s\S]*after a copy is saved: \.claude\/settings\.json/,
+		);
 		assert.doesNotMatch(readFileSync(settings, "utf-8"), /"mine"/);
 		assert.deepEqual(
 			readFileSync(hook("guard-bash.mjs")),

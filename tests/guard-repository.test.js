@@ -98,6 +98,33 @@ if (!skip) {
 	);
 	rmSync(join(bare, "HEAD"));
 	symlinkSync("refs/heads/main", join(bare, "HEAD"));
+	// A submodule on a feature branch in a repository on main.
+	repository("supM", "main");
+	git("supM", "submodule", "--quiet", "add", "../main", "sub");
+	git("supM/sub", "checkout", "-q", "-B", "feature/x");
+	git("supM/sub", "branch", "feature/y");
+	// A plain bare repository in another one, and one beside them.
+	repository("outF", "feature/x");
+	git("outF", "clone", "-q", "--bare", "../main", "bare.git");
+	git("main", "clone", "-q", "--bare", ".", "../bareM.git");
+	repository("nestM", "main");
+	repository("nestM/inner", "feature/x");
+	repository("relF", "feature/x");
+	renameSync(join(SCRATCH, "relF", ".git"), join(SCRATCH, "store2.git"));
+	writeFileSync(join(SCRATCH, "relF", ".git"), "gitdir: ../store2.git\n");
+	symlinkSync("feat", join(SCRATCH, "linkF"));
+	// The working tree is a directory that does not know its repository.
+	repository("cwM", "main");
+	mkdirSync(join(SCRATCH, "cwM-tree"));
+	git("cwM", "config", "core.worktree", "../../cwM-tree");
+	// Two directories with one git directory, which names the first of them.
+	repository("cwF", "feature/x");
+	mkdirSync(join(SCRATCH, "cwF2"));
+	writeFileSync(join(SCRATCH, "cwF2", ".git"), "gitdir: ../cwF/.git\n");
+	git("cwF", "config", "core.worktree", join(SCRATCH, "cwF"));
+	// A repository in another one; a test closes its objects directory.
+	repository("oddF", "feature/x");
+	repository("oddF/in", "main");
 }
 
 /** The reason branch-guard gives for refusing `command` in `dir`, or "". */
@@ -136,6 +163,19 @@ async function wrong(dir, commands, expected, env) {
 	return found;
 }
 
+/** The groups of a fixture: "@refused dir" or "@allowed dir", then commands. */
+function readGroups(name) {
+	const groups = [];
+	const file = join(ROOT, "tests", "fixtures", name);
+	for (const line of readFileSync(file, "utf-8").split("\n")) {
+		if (!line || line.startsWith("## ")) continue;
+		const head = /^@(refused|allowed) (.+)$/.exec(line);
+		if (head) groups.push({ kind: head[1], dir: head[2], commands: [] });
+		else groups.at(-1).commands.push(line);
+	}
+	return groups;
+}
+
 const PROTECTED = /^'main' is a protected branch/;
 const UNCLEAR = /^It cannot be told .* branch is unknown/;
 const REFUSED = /./;
@@ -143,19 +183,50 @@ const ALLOWED = /^$/;
 
 describe("branch-guard: one path does not answer for another", { skip }, () => {
 	it("a path without a branch, before a commit or a push", async () => {
-		const groups = [];
-		const file = join(ROOT, "tests", "fixtures", "guard-repository.txt");
-		for (const line of readFileSync(file, "utf-8").split("\n")) {
-			if (!line || line.startsWith("## ")) continue;
-			const head = /^@(refused|allowed) (.+)$/.exec(line);
-			if (head) groups.push({ kind: head[1], dir: head[2], commands: [] });
-			else groups.at(-1).commands.push(line);
-		}
+		const groups = readGroups("guard-repository.txt");
 		const all = groups.flatMap((g) => g.commands);
 		assert.equal(all.length, 175);
 		for (const { kind, dir, commands } of groups) {
 			const expected = kind === "refused" ? PROTECTED : ALLOWED;
 			assert.deepEqual(await wrong(dir, commands, expected), []);
+		}
+	});
+
+	it("directories of one repository, and those that only look like it", async () => {
+		const groups = readGroups("guard-sequences.txt").filter(
+			({ dir }) => !dir.startsWith("oddF"),
+		);
+		const all = groups.flatMap((g) => g.commands);
+		assert.ok(all.length >= 80, String(all.length));
+		const found = [];
+		for (const { kind, dir, commands } of groups) {
+			const expected = kind === "refused" ? PROTECTED : ALLOWED;
+			found.push(...(await wrong(dir, commands, expected)));
+		}
+		// Refused as well when the place, not the branch, is what is unclear.
+		const left = found.filter(
+			({ command, reason }) =>
+				!(command.startsWith("git --git-dir=") && UNCLEAR.test(reason)),
+		);
+		assert.deepEqual(left, []);
+	});
+
+	it("a nested repository that git does not accept", {
+		skip: process.getuid?.() === 0 && "root can enter every directory",
+	}, async () => {
+		const objects = join(SCRATCH, "oddF", "in", ".git", "objects");
+		chmodSync(objects, 0o600);
+		try {
+			const groups = readGroups("guard-sequences.txt").filter(({ dir }) =>
+				dir.startsWith("oddF"),
+			);
+			assert.equal(groups.length, 3);
+			for (const { kind, dir, commands } of groups) {
+				const expected = kind === "refused" ? PROTECTED : ALLOWED;
+				assert.deepEqual(await wrong(dir, commands, expected), []);
+			}
+		} finally {
+			chmodSync(objects, 0o700);
 		}
 	});
 
@@ -183,6 +254,65 @@ describe("branch-guard: one path does not answer for another", { skip }, () => {
 			"git -C src switch main; git commit -m x",
 		];
 		assert.deepEqual(await wrong("feat", back, PROTECTED), []);
+	});
+});
+
+describe("branch-guard: git does not say which repository it is", {
+	skip,
+}, () => {
+	// Everything but the question for the top level is answered.
+	const bin = join(SCRATCH, "bin-no-top");
+	const env = { PATH: bin };
+	if (!skip) {
+		const real = spawnSync("/bin/sh", ["-c", "command -v git"], {
+			env: ENV,
+			encoding: "utf-8",
+		}).stdout.trim();
+		mkdirSync(bin);
+		writeFileSync(
+			join(bin, "git"),
+			`#!/bin/sh\ncase "$*" in *--show-toplevel*) kill -KILL $$ ;; esac\nexec '${real}' "$@"\n`,
+			{ mode: 0o755 },
+		);
+	}
+	const SILENT = /^git did not answer in time.*branch is unknown/;
+
+	it("what depends on the branch is refused in every directory", async () => {
+		const commands = [
+			"git -C src push; git 'commit' -m x",
+			"git -C src status; git push origin +HEAD",
+			"git -C src switch feature/y; git 'commit' -m x",
+			"git -C src switch main; git 'commit' -m x",
+			"git -C src switch -c n; git push; git 'commit' -m x",
+			"git -C ../other log; git push origin HEAD:main",
+			"git status; git -c alias.zz='!cd src && git push origin +HEAD' zz",
+		];
+		assert.deepEqual(await wrong("feat", commands, SILENT, env), []);
+	});
+
+	it("in one directory the name of the repository is not needed", async () => {
+		const allowed = [
+			"git add . && git 'commit' -m x",
+			"cd src && git status; git push origin +HEAD",
+			"git -C src add .; git -C src 'commit' -m x",
+			"git switch -c n && git 'commit' -m x && git push",
+		];
+		assert.deepEqual(await wrong("feat", allowed, ALLOWED, env), []);
+		const refused = [
+			"git add . && git 'commit' -m x",
+			"git switch feature/x; git switch main; git 'commit' -m x",
+		];
+		assert.deepEqual(await wrong("main", refused, PROTECTED, env), []);
+	});
+
+	it("what needs no branch is decided as always", async () => {
+		const harmless = [
+			"git -C src status; git push origin feature/x",
+			"git -C src push; git log",
+		];
+		assert.deepEqual(await wrong("main", harmless, ALLOWED, env), []);
+		const always = ["git -C src status; git push origin +main"];
+		assert.deepEqual(await wrong("feat", always, PROTECTED, env), []);
 	});
 });
 

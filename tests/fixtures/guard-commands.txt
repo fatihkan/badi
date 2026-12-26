@@ -918,3 +918,6 @@ npx --yes rm x
 npx --yes rm-cli x
 npx --yes foo && rm x
 npx cowsay --yes rm
+set -- dd if=/dev/zero of=/dev/disk2; "$@"
+set -- rm -r -f ~; "$@"
+set -- rm --recursive --force "$HOME"; "$@"

@@ -35,23 +35,24 @@ withPrivateDir((dir) => { ${task} });`;
 	});
 }
 
+const OLD = 48 * 60;
 const age = (path, minutes) => {
 	const at = new Date(Date.now() - minutes * 60_000);
 	utimesSync(path, at, at);
 };
 
 describe("withPrivateDir", () => {
-	it("removes the directory of an interrupted run after an hour", () => {
+	it("removes the directory of an interrupted run after a day", () => {
 		assert.equal(run("process.exit(3);").status, 3);
 		const [left] = readdirSync(work);
 		assert.match(left, /^run-/);
 
 		// Too young: it may belong to a run that is still going.
-		age(join(work, left), 50);
+		age(join(work, left), 23 * 60);
 		assert.equal(run("").status, 0);
 		assert.deepEqual(readdirSync(work), [left]);
 
-		age(join(work, left), 61);
+		age(join(work, left), 24 * 60 + 1);
 		assert.equal(run("").status, 0);
 		assert.deepEqual(readdirSync(work), []);
 	});
@@ -62,12 +63,12 @@ describe("withPrivateDir", () => {
 		const mine = join(TMP, "mine");
 		mkdirSync(mine);
 		writeFileSync(join(mine, "keep"), "");
-		age(mine, 120);
+		age(mine, OLD);
 		symlinkSync(mine, join(work, "run-aaaaaa"));
 		mkdirSync(join(work, "run-of-mine"));
-		age(join(work, "run-of-mine"), 120);
+		age(join(work, "run-of-mine"), OLD);
 		writeFileSync(join(work, "run-bbbbbb"), "");
-		age(join(work, "run-bbbbbb"), 120);
+		age(join(work, "run-bbbbbb"), OLD);
 		assert.equal(run("").status, 0);
 		assert.deepEqual(readdirSync(work).sort(), [
 			"run-aaaaaa",

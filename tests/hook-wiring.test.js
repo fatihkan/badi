@@ -688,6 +688,7 @@ describe("badi update", () => {
 				const r = update(s, ...args);
 				assert.equal(r.status, 1, r.out);
 				assert.match(r.out, /was not changed: the backup location/);
+				assert.doesNotMatch(r.out, /to register it, add/);
 				assert.equal(readFileSync(s.settings, "utf-8"), LEGACY);
 				assert.deepEqual(readdirSync(s.outside), []);
 			}
@@ -790,7 +791,10 @@ describe("badi update --force", () => {
 
 		const r = update(s, "--force");
 		assert.equal(r.status, 0, r.out);
-		assert.match(r.out, /Overwritten: settings\.json, CLAUDE\.md/);
+		assert.match(
+			r.out,
+			/Claude Code, after a copy is saved: \.claude\/settings\.json, CLAUDE\.md/,
+		);
 		assert.match(
 			r.out,
 			/Overwritten, after a copy is saved: \.claude\/settings\.json, CLAUDE\.md/,
@@ -1717,7 +1721,16 @@ describe("a key that is there twice in a current settings file", () => {
 		);
 		assert.doesNotMatch(r.out, /edit it by hand|by hand: |change it to/);
 		assert.match(r.out, /settings\.json: not brought up to date/);
+		// The file registers them in the old form, which the next update converts:
+		// adding them by hand would give each guard twice.
+		assert.doesNotMatch(r.out, /to register it, add|no settings file of this/);
 		assert.equal(readFileSync(s.settings, "utf-8"), text);
+
+		// The way the message gives leads to every guard once.
+		writeFileSync(s.settings, LEGACY);
+		const fixed = update(s);
+		assert.equal(fixed.status, 0, fixed.out);
+		assert.doesNotMatch(fixed.out, /a second time|to register it, add/);
 	});
 });
 
@@ -1899,8 +1912,8 @@ describe("commands and agents that differ from the shipped ones", () => {
 					r.out,
 				);
 				assert.ok(r.out.includes(`badi update --force --harness ${h.id}`));
-				assert.match(r.out, /overwrites your own edits .* saves no copy/);
-				assert.ok(r.out.includes(`For ${h.name} it also replaces .`), r.out);
+				assert.match(r.out, /your own edits included/);
+				assert.ok(r.out.includes(`${h.name}, without a copy: .`), r.out);
 				assert.ok(
 					r.out.indexOf("Not updated:") < r.out.indexOf("Update complete!"),
 				);

@@ -26,7 +26,8 @@ This watcher checks the following every 15 minutes:
 
 - **git** — Scans the last 10 commits for "merge conflict", "fatal", "WIP", "DEBUG" patterns.
   Common bad-commit smells.
-- **shell: npm test** — Warns if the test suite is broken. If there are no tests it assumes exit 0 so this check stays quiet.
+- **shell: npm test** — Warns if the test suite is broken. In a project without a test
+  script npm ends with an error, so this check alerts at every run: remove or change it there.
 - **file: package.json** — Notifies when a new dependency is added.
   Catches surprise dependencies coming from outside the team.
 - **log: failures.log** — Monitors the error records coming from Badi's own hooks.

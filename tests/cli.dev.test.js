@@ -109,6 +109,38 @@ describe("badi dev", () => {
 		}
 	});
 
+	it("api-test masks a repeated value that is JSON-escaped or percent-encoded", async () => {
+		const value = ["Bearer", 'made"up\\word/with+signs=='].join(" ");
+		const server = createServer((req, res) => {
+			const said = req.headers["x-made-up"];
+			const word = said.split(" ")[1];
+			res.setHeader("X-Echo", encodeURIComponent(said));
+			const answer = { said, word, encoded: encodeURIComponent(word) };
+			// The second is no JSON as a whole, so it is printed as it came.
+			res.end((req.url === "/text" ? "data: " : "") + JSON.stringify(answer));
+		});
+		await new Promise((done) => server.listen(0, "127.0.0.1", done));
+		try {
+			for (const path of ["json", "text"]) {
+				const { stdout } = await promisify(execFile)(
+					process.execPath,
+					[
+						...[BIN, "dev", "api-test"],
+						`http://127.0.0.1:${server.address().port}/${path}`,
+						...["--header", `X-Made-Up: ${value}`],
+					],
+					{ encoding: "utf-8", timeout: 15000 },
+				);
+				assert.match(stdout, /x-echo +\[hidden\]\n/);
+				for (const key of ["said", "word", "encoded"])
+					assert.match(stdout, new RegExp(`"${key}": ?"\\[hidden\\]"`));
+				assert.doesNotMatch(stdout, /made|signs/);
+			}
+		} finally {
+			server.close();
+		}
+	});
+
 	describe("api-test with a password in the URL", () => {
 		// Put together here, so that no part of this file reads as a credential.
 		const password = ["made", "up", "word"].join("-");
@@ -205,6 +237,25 @@ describe("badi dev", () => {
 			);
 		});
 
+		it("a password with a quote and a backslash, repeated in JSON", async () => {
+			await withServer(
+				(req, res) => {
+					const sent = req.headers.authorization.split(" ")[1];
+					const login = decodeURIComponent(Buffer.from(sent, "base64"));
+					res.end(JSON.stringify({ login, again: encodeURIComponent(login) }));
+				},
+				async (host) => {
+					const typed = encodeURIComponent('made"up\\word');
+					const url = ["http://someone:", typed, "@", host, "/"].join("");
+					const { code, out } = await apiTest(url, ["--import", SENDING_FETCH]);
+					assert.equal(code, 0, out);
+					assert.match(out, /"login": "someone:\[hidden\]"/);
+					assert.match(out, /"again": "someone%3A\[hidden\]"/);
+					assert.doesNotMatch(out, /made|word/);
+				},
+			);
+		});
+
 		it("an @ in the path or the query is not taken for a login", async () => {
 			await withServer(
 				(_req, res) => res.end("ok"),
@@ -225,6 +276,8 @@ describe("badi dev", () => {
 		assert.equal(hide("abcdefghij"), "[hidden]");
 		assert.equal(hide("the Bearer scheme"), "the Bearer scheme");
 		assert.equal(hideValues("127.0.0.1", ["1", ""]), "127.0.0.1");
+		// Half of a surrogate pair cannot be percent-encoded.
+		assert.equal(hideValues("a \ud800bcd", ["\ud800bcd"]), "a [hidden]");
 	});
 
 	it("unknown command throws an error", () => {

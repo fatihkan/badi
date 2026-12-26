@@ -29,8 +29,10 @@ import {
 	dirname,
 	isAbsolute,
 	join,
+	parse,
 	relative,
 	resolve,
+	sep,
 } from "node:path";
 import {
 	ignoreRuntimeDir,
@@ -40,7 +42,12 @@ import {
 } from "./_util.mjs";
 
 const input = await readStdinJson();
-const filePath = input.tool_input?.file_path || input.tool_input?.path || "";
+// NotebookEdit names its file in notebook_path.
+const filePath =
+	input.tool_input?.file_path ||
+	input.tool_input?.path ||
+	input.tool_input?.notebook_path ||
+	"";
 
 if (!filePath || !existsSync(filePath)) {
 	process.exit(0);
@@ -73,6 +80,38 @@ function real(path) {
 	}
 }
 
+/** The path without links and in the spelling on disk, so that two compare. */
+function canonical(path) {
+	try {
+		return realpathSync.native(path);
+	} catch {
+		return realpathSync(path);
+	}
+}
+
+/**
+ * Is `file` (absolute) a regular file that is reached from the project root
+ * through real directories? A link in a project can name any file of the
+ * user's, also a credential file under a harmless name, and opening a pipe
+ * would wait for a writer. Links on the way to the project are not the
+ * project's: only what lies below the root is held to this.
+ */
+function isPlainProjectFile(top, file) {
+	try {
+		const base = canonical(top);
+		let at = parse(file).root;
+		let below = false;
+		for (const part of file.slice(at.length).split(sep).filter(Boolean)) {
+			below ||= insideProject(base, canonical(at)) !== null;
+			at = join(at, part);
+			if (below && at !== file && !lstatSync(at).isDirectory()) return false;
+		}
+		return below && lstatSync(file).isFile();
+	} catch {
+		return false;
+	}
+}
+
 // Throwaway files, and what the hooks write themselves, get no backup. Only the
 // path inside the project says so: a project may itself live under /tmp. The
 // root that git gives has no links in it, the path of the file may have some.
@@ -84,6 +123,10 @@ const inside = [
 const skipped = /(^|\/)(\.claude\/(backups|logs)|tmp)\/|\.test-tmp-/;
 const looked = inside.length ? inside : [file.replaceAll("\\", "/")];
 if (looked.some((path) => skipped.test(path))) {
+	process.exit(0);
+}
+
+if (!isPlainProjectFile(root, file)) {
 	process.exit(0);
 }
 
@@ -129,7 +172,9 @@ if (linkFreeDir(backupDir, { create: true })) {
 		const suffix = n === 1 ? "" : `-${n}`;
 		const dest = join(backupDir, `${name}.${stamp}${suffix}.bak`);
 		try {
-			copyFileSync(filePath, dest, constants.COPYFILE_EXCL);
+			// `file`, the path that was checked: the system reads `link/../x` in
+			// filePath as another file.
+			copyFileSync(file, dest, constants.COPYFILE_EXCL);
 			break;
 		} catch (e) {
 			if (e?.code !== "EEXIST") break;

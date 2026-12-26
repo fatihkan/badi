@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -147,6 +148,60 @@ describe("a watcher whose report is behind a link", {
 		const r = agent("status", "--format", "json");
 		assert.equal(r.status, 2, r.stderr);
 		assert.equal(JSON.parse(r.stdout)[0].alerts, 2);
+	});
+});
+
+describe("a report that is there and cannot be read", () => {
+	const alertThen = (change) => () => {
+		watcher(watchers, "failing", "missing.txt");
+		assert.equal(agent("run", "failing").status, 2);
+		change(join(reports, "failing.md"));
+	};
+	const noModes = process.platform === "win32" || process.getuid?.() === 0;
+	for (const [what, prepare, skip] of [
+		["mode 000", alertThen((report) => chmodSync(report, 0o000)), noModes],
+		[
+			"a directory at its name",
+			alertThen((report) => {
+				rmSync(report);
+				mkdirSync(report);
+			}),
+			false,
+		],
+		[
+			"the default report of a watcher file that does not load",
+			() => {
+				writeFileSync(join(watchers, "failing.md"), "no front matter\n");
+				mkdirSync(join(reports, "failing.md"));
+			},
+			false,
+		],
+	]) {
+		it(`${what}: an alert, exit 2 in text and in json`, { skip }, () => {
+			prepare();
+			const reason =
+				/report_to: \.claude\/workspace\/watcher-reports\/failing\.md (cannot be read \(\w+\)|is not a regular file)/;
+			const text = agent("status");
+			assert.equal(text.status, 2, text.stdout);
+			assert.match(text.stdout, /failing\s+!! 1 alerts/);
+			assert.match(text.stdout, reason);
+
+			const json = agent("status", "--format", "json");
+			assert.equal(json.status, 2, json.stderr);
+			const [summary] = JSON.parse(json.stdout);
+			assert.equal(summary.alerts, 1);
+			assert.match(summary.alertEntries[0].lines[0], reason);
+		});
+	}
+
+	it("a report that does not exist yet is no alert", () => {
+		watcher(watchers, "fresh");
+		const text = agent("status");
+		assert.equal(text.status, 0, text.stderr);
+		assert.match(text.stdout, /fresh\s+OK {2}\(total 0 reports\)/);
+		const json = agent("status", "--format", "json");
+		assert.equal(json.status, 0, json.stderr);
+		assert.equal(JSON.parse(json.stdout)[0].alerts, 0);
 	});
 });
 

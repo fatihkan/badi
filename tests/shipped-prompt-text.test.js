@@ -129,7 +129,20 @@ describe("shipped prompt text", () => {
 				text,
 				/hides the values of request headers that can carry credentials and of `Set-Cookie`/,
 			);
-			assert.doesNotMatch(text, /prints request headers/);
+			assert.match(text, /hides a user name and password typed into the URL/);
+			assert.doesNotMatch(text, /prints request headers|prints the URL/);
 		}
+	});
+
+	it("project-health says that its test check needs a test script", () => {
+		const text = read(join(CLAUDE, "watchers/project-health.md"));
+		assert.match(text, /without a test\s+script npm ends with an error/);
+		assert.doesNotMatch(text, /assumes exit 0/);
+	});
+
+	it("skills do not point into the badi package", () => {
+		const text = read(join(CLAUDE, "skills-vault/design-tokens/SKILL.md"));
+		assert.match(text, /`badi design --help`/);
+		assert.doesNotMatch(text, /lib\/commands/);
 	});
 });

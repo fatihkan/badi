@@ -445,7 +445,7 @@ describe("guards: a fault beside the decision", { skip }, () => {
 delete process.env.GIT_DIR;
 delete process.env.GIT_WORK_TREE;
 
-describe("the repository of a directory, found on the disk", { skip }, () => {
+describe("the repository of a directory", { skip }, () => {
 	it("is the one git finds", () => {
 		const outer = repository("outer", "main");
 		git(outer, "worktree", "add", "-q", "../linked", "feature/x");

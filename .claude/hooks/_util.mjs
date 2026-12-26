@@ -142,7 +142,9 @@ function hasEntry(path) {
 }
 
 /**
- * Top level of the repository `dir` is in, found without git: the nearest
+ * Top level of the repository `dir` is in, found without git, for projectRoot()
+ * when git is silent. It only decides where logs go. No refusal may depend on it:
+ * git sees some layouts differently (submodules, core.worktree). The nearest
  * directory with a `.git`, or "" when there is none. Null when git may see it
  * differently: in a file or a directory that cannot be entered, and inside
  * something that has a HEAD but is not a repository to isGitDir() (the
@@ -1707,6 +1709,8 @@ class ShellWalker {
 				const named = /^[-+]o$/.test(t) && texts[i + 1] === "allexport";
 				if (named || /^[-+]\w*a/.test(t)) state.allExport = t[0] === "-";
 			});
+			// `set -- rm …; "$@"`: a command can be kept in its arguments.
+			return this.startedBy(cmd, ctx, inner);
 		} else if (name === "printf" && texts[0] === "-v") {
 			state.vars.set(texts[1], [UNKNOWN]);
 		} else if (name === "eval") {
@@ -2097,13 +2101,15 @@ export function expandedAlias(value, texts, dir, env) {
 
 const repositories = new Map(); // directory -> top level of its repository
 
-/** Top level of the repository `dir` is in, or `dir`; looked up once. */
+/**
+ * The name under which the branch of the repository `dir` is in is kept: its top
+ * level as git gives it, or `dir` when git gives none. NO_ANSWER when git did not
+ * answer; two directories with that name need not be in the same repository.
+ */
 export function repositoryOf(dir) {
 	if (!repositories.has(dir)) {
-		spend(1000);
-		const top =
-			repositoryOnDisk(dir) ?? askGit(dir, "rev-parse", "--show-toplevel");
-		repositories.set(dir, top === NO_ANSWER ? dir : top || dir);
+		const top = askGit(dir, "rev-parse", "--show-toplevel");
+		repositories.set(dir, top || dir);
 	}
 	return repositories.get(dir);
 }

@@ -1,0 +1,131 @@
+## Commands for tests/guard-repository.test.js: several git commands in one line,
+## in directories that belong to the same repository or only seem to (a submodule
+## and its git directory, a bare repository, a nested one that git does not accept,
+## core.worktree). "@refused dir" and "@allowed dir" name the directory the line
+## starts in; the test builds them. Never executed.
+
+@refused main
+set -- git push origin +main; "$@"
+set -- git push -f origin main; "$@"
+set -- git push origin :main; "$@"
+set -- git -C . commit -m x; "$@"
+set -- command git 'commit' -m x; "$@"
+set -- "$@" git push origin +HEAD; "$@"
+git -C ../nestM merge x && git -C ../wtB commit -m x
+git merge --abort; git commit -m x
+(cd ../feat; git switch feature/y); git commit -m x
+(cd ../feat); git commit -m x
+cd ../feat; cd -; git commit -m x
+cd ../feat & git commit -m x
+$(cd ../feat; git switch feature/y); git commit -m x
+bash -c 'cd ../feat; git switch feature/y'; git commit -m x
+git -C nope switch feature/y; git commit -m x
+git checkout README.md; git commit -m x
+git checkout feature/y -- README.md; git commit -m x
+git -C src checkout a; git commit -m x
+git -C src checkout README.md; git commit -m x
+time FOO=1 command git 'commit' -m x
+time FOO=1 git push origin +HEAD
+time git push origin +HEAD
+FOO=1 git push origin +HEAD
+git -c alias.pf='push --force' pf
+cd nope; git commit -m x
+mkdir n && cd n && git commit -m x
+rmdir dist; cd dist; git commit -m x
+cd dist && rmdir ../dist; git commit -m x
+
+@refused oddF
+git -C in switch main; git commit -m x
+git -C in switch main; git push --force
+
+@refused oddF/in
+git switch main; git -C .. commit -m x
+
+@refused outF
+git -C bare.git switch feature/y; git -C bare.git/refs push origin +HEAD
+git -C bare.git/refs switch feature/y; git -C bare.git push origin +HEAD
+git -C bare.git switch feature/y; git -C bare.git push --force
+
+@refused feat
+git -C ../bareM.git switch feature/y; git -C ../bareM.git/refs push --force
+git -C .git switch main; git commit -m x
+cd .git; git switch main; cd ..; git commit -m x
+git --git-dir=.git switch main; git commit -m x
+GIT_DIR=.git git switch main; git commit -m x
+git -C ../linkF switch main; git commit -m x
+git switch main; git switch -c z; git switch main; git commit -m x
+git switch main; (git switch feature/y); git switch main; git commit -m x
+cd ../main; (cd ../feat); git commit -m x
+pushd ../main; pushd ../feat; popd; git commit -m x
+pushd ../main; pushd ../feat; popd; popd; pushd ../main; git commit -m x
+bash -c 'cd ../main; git commit -m x'
+cd README.md; cd ../main; git commit -m x
+git -C README.md switch -c z; git -C ../main commit -m x
+git -C ../main/README.md push; git -C ../main commit -m x
+git -C ../cwF2 status; git -C ../cwF switch main; git -C ../cwF2 'commit' -m x
+
+@refused supM
+git -C .git/modules/sub switch main; git -C sub commit -m x
+git -C .git/modules/sub switch main; git -C sub push --force
+git -C .git/modules/sub switch main && git -C sub push origin +HEAD
+git -C .git/modules/sub checkout main; (cd sub && git commit -m x)
+git --git-dir=.git/modules/sub switch main; git -C sub commit -m x
+GIT_DIR=.git/modules/sub git switch main; git -C sub commit -m x
+(cd .git/modules/sub; git switch main); git -C sub commit -m x
+git -C sub status; git -C .git/modules/sub switch main; git -C sub commit -m x
+
+@refused supM/sub
+git -C ../.git/modules/sub switch main; git commit -m x
+git -C ../.git/modules/sub checkout main; git push origin +HEAD
+cd ../.git/modules/sub; git switch main; cd ../../../sub; git commit -m x
+
+@refused supF/sub
+git -C ../.git/modules/sub push; git commit -m x
+
+@refused linkF
+git switch main; git -C ../feat commit -m x
+
+@refused relF
+git -C ../store2.git switch main; git commit -m x
+
+@refused cwM-tree
+git -C ../cwM switch main; git push -f origin HEAD
+
+@refused cwM
+git -C ../cwM-tree status; git push --force
+
+@allowed main
+pushd ../feat && git commit -m x
+cd ../feat && git commit -m x
+
+@refused supF
+git -C .git/modules/sub switch -c n; git -C sub commit -m x
+
+@allowed feat
+cd nope; git commit -m x
+git clone ../main new && cd new && git switch -c a && git commit -m x
+git init new && git -C new commit -m x
+
+@refused cwF
+git -C ../cwF2 switch main; git 'commit' -m x
+git switch main; git -C ../cwF2 'commit' -m x
+(cd ../cwF2; git switch main); git push origin +HEAD
+git -C ../cwF2 checkout main; git push --force
+git -C .git switch main; git commit -m x
+
+@refused cwF2
+git -C ../cwF switch main; git 'commit' -m x
+git -C ../cwF switch main; git commit -m x
+cd ../cwF; git switch main; cd ../cwF2; git push origin +HEAD
+
+@allowed cwF
+git -C ../cwF2 switch feature/y; git commit -m x
+
+@allowed cwF2
+git -C ../cwF switch feature/y; git push -f
+
+@allowed supM
+git -C .git/modules/sub switch feature/y; git -C sub commit -m x
+
+@allowed oddF
+git -C in switch feature/y; git commit -m x

@@ -20,7 +20,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, beforeEach, describe, it } from "node:test";
 import {
 	appendProjectFile,
@@ -489,6 +489,31 @@ describe("project-fs: toProjectRel", () => {
 		assert.equal(toProjectRel(root, join(real, "a")), "a");
 		// A name that only starts with two dots does not leave.
 		assert.equal(toProjectRel(root, inRoot("..a")), "..a");
+	});
+
+	it("accepts the root spelled through a link above it", LINKS, () => {
+		const alias = join(dirname(root), "alias");
+		symlinkSync(dirname(root), alias);
+		const typed = (...parts) => join(alias, "project", ...parts);
+		assert.equal(toProjectRel(root, typed()), ".");
+		assert.equal(toProjectRel(root, typed("new", "f")), "new/f");
+		assert.throws(
+			() => toProjectRel(root, join(alias, "outside", "f")),
+			fails("OUTSIDE"),
+		);
+
+		// Links inside the project keep their own name and are refused, wherever
+		// they lead: out of it, to another directory in it, or to its root.
+		mkdirSync(inRoot("dir"));
+		symlinkSync(outside, inRoot("out"));
+		symlinkSync(inRoot("dir"), inRoot("in"));
+		symlinkSync(root, inRoot("self"));
+		for (const name of ["out", "in", "self"]) {
+			const rel = toProjectRel(root, typed(name, "f"));
+			assert.equal(rel, `${name}/f`);
+			assert.throws(() => writeProjectFile(root, rel, "x"), fails("LINK"));
+		}
+		outsideUntouched();
 	});
 
 	it("throws for anything outside", () => {

@@ -26,7 +26,10 @@ import {
 const input = await readStdinJson();
 const tool = input.tool_name || "unknown";
 const filePath =
-	input.tool_input?.file_path || input.tool_input?.path || "unknown";
+	input.tool_input?.file_path ||
+	input.tool_input?.path ||
+	input.tool_input?.notebook_path ||
+	"unknown";
 
 const root = projectRoot();
 const relPath = filePath.startsWith(root) ? relative(root, filePath) : filePath;

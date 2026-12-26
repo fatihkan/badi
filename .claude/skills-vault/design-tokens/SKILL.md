@@ -70,6 +70,6 @@ The skill loader cross-checks:
 
 ## References
 
-- DESIGN.md spec: `lib/commands/tasarim.js`
+- DESIGN.md commands and options: `badi design --help`
 - `tasarim-kurator` agent for interactive token generation
 - `visual-director` delegates here when DESIGN.md exists

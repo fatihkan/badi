@@ -10,9 +10,10 @@ HTTP API endpoint testing. Send GET/POST/PUT/DELETE requests, analyze status + r
 - Never write the value of a token, password, cookie or API key into the conversation, a report or
   a file. Pass it from an environment variable (`$TOKEN`), not as text in the command.
 - The CLI hides the values of request headers that can carry credentials and of `Set-Cookie`. It
-  prints the URL, the other response headers and the body as they are (long ones are cut). When
-  you report a result, leave out `Authorization`, `Cookie` and `Set-Cookie` values and tokens in
-  the URL, a header or the body, or replace them with `[secret hidden]`.
+  also hides a user name and password typed into the URL (`user:password@`). It prints the rest
+  of the URL, the other response headers and the body (long ones are cut); a token in them can be
+  shown. When you report a result, leave out `Authorization`, `Cookie` and `Set-Cookie` values and
+  tokens in the URL, a header or the body, or replace them with `[secret hidden]`.
 
 # Procedure
 

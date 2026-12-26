@@ -619,3 +619,32 @@ npm exec rimraf dist
 npx -y create-vite app
 sudo sh -c 'echo 1 > /proc/sys/vm/drop_caches'
 sudo docker exec app chmod 644 x
+
+## ── f. commands kept in the arguments of set ──
+@hard
+set -- rm -fr ~ && "$@"
+set -- rm -fr /; "$@"
+set -- git push origin +main; "$@"
+set -- git push -f origin main; "$@"
+set -- git push origin :main; "$@"
+set -- chmod -R 777 .; "$@"
+@soft
+set -- rm -fr build; "$@"
+set -- git push origin +feature/x; "$@"
+set -- "$@" git push origin +HEAD; "$@"
+set -- git clean -d -f -x; "$@"
+set -- git reset "--hard"; "$@"
+set -- git reset --quiet --hard; "$@"
+set git push origin +feature/x
+declare -a CMD=(rm -fr build); "${CMD[@]}"
+eval set -- rm -fr build; "$@"
+set -a -- rm -fr build; "$@"
+set -o allexport; set -- rm -fr build; "$@"
+set -euo pipefail; set -- rm -fr build⏎"$@"
+set rm -fr build; exec "$@"
+@allow
+set -- a b c; echo "$@"
+set -- npm test; "$@"
+set -- git status; "$@"
+set -- git commit -m x; "$@"
+set -a; source ./env.sh; set +a; npm test

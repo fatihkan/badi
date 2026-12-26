@@ -1471,7 +1471,8 @@ describe("badi agent status: a watcher that is refusing its runs", () => {
 			pin(sb, "calm");
 			// The changed file names a report where a directory is. That path
 			// resolves, but nothing can be written there: the alert goes to the
-			// default report, and status reads the one the file names.
+			// default report. Status reports the one the file names as unreadable
+			// and shows the alert of the refused run from the default report.
 			mkdirSync(join(reportsDir(sb), "taken.md"), { recursive: true });
 			calmWatcher(sb, "calm", [
 				"report_to: .claude/workspace/watcher-reports/taken.md",
@@ -1482,8 +1483,16 @@ describe("badi agent status: a watcher that is refusing its runs", () => {
 
 			const status = badi(sb, ["agent", "status"]);
 			assert.equal(status.status, 2, status.stdout);
-			assert.match(status.stdout, /calm\s+!! 1 alerts/);
-			assert.match(status.stdout, NOT_RUNNING);
+			assert.match(status.stdout, /calm\s+!! 2 alerts/);
+			assert.match(
+				status.stdout,
+				/taken\.md (is not a regular file|cannot be read)/,
+			);
+			assert.match(
+				status.stdout,
+				/- \[FAIL\] pin: Not run: it changed after it was installed\. Review the watcher file, then run `badi agent install calm` to approve it\./,
+			);
+			assert.doesNotMatch(status.stdout, /Not running/);
 		} finally {
 			cleanup(sb);
 		}

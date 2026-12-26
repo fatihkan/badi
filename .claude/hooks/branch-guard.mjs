@@ -137,9 +137,23 @@ function judgeText() {
 const branches = new Map();
 const switches = new Map();
 let placed = false; // was one of `switches` made with such settings?
+let lostSwitch = false; // was there a switch in a repository git did not name?
+let oneDirectory = false; // see worksInOneDirectory()
+
+/**
+ * Do all git calls of the command line work in the same directory, and does none
+ * name another place? Then there is one repository, and its name does not matter.
+ */
+const worksInOneDirectory = (calls) =>
+	calls.every(
+		({ dir, place, unsure }) => dir === calls[0].dir && !place && !unsure,
+	);
+
+const keyOf = (dir) => (oneDirectory ? dir : repositoryOf(dir));
 
 function branchByDirectory(dir) {
-	const key = repositoryOf(dir);
+	const key = keyOf(dir);
+	if (key === NO_ANSWER || lostSwitch) return NO_ANSWER;
 	if (branches.has(key)) return branches.get(key);
 	const branch = askGit(dir, ...BRANCH);
 	// Git finds no branch in a file or a directory it cannot enter. That says
@@ -149,7 +163,7 @@ function branchByDirectory(dir) {
 }
 
 const viewOf = ({ dir, place, unsure }) =>
-	unsure ? "" : JSON.stringify(place ?? repositoryOf(dir));
+	unsure ? "" : JSON.stringify(place ?? keyOf(dir));
 
 /** The branches a git call may be on, the next one only looked up when needed. */
 function* branchesAt(call) {
@@ -197,7 +211,12 @@ function switchedTo(call, at) {
 function followSwitch(call) {
 	const { dir, place, unsure } = call;
 	const name = switchedTo(call, dir);
-	if (name !== undefined) branches.set(repositoryOf(dir), name);
+	if (name !== undefined) {
+		const key = keyOf(dir);
+		// Any repository looked at from here on may be the one that was switched.
+		if (key === NO_ANSWER) lostSwitch = true;
+		else branches.set(key, name);
+	}
 	const there = place && !unsure ? switchedTo(call, place) : name;
 	if (there === undefined) return;
 	switches.set(viewOf(call), there);
@@ -253,12 +272,21 @@ function judgePushFrom(current, texts) {
 
 function judgeCommands() {
 	let merged = false;
-	const isPush = (call) => call?.sub === "push" || call?.sub === "send-pack";
-	for (const cmd of analyzeCommand(command, baseDir)) {
-		const call = gitCall(cmd);
-		if (!call) continue;
-		// `git pf` is a push as well when `pf` is an alias for one.
-		const meant = aliasCommands(call).map((alias) => gitCall(alias.cmd));
+	const isPush = (call) => call.sub === "push" || call.sub === "send-pack";
+	const calls = analyzeCommand(command, baseDir)
+		.map((cmd) => gitCall(cmd))
+		.filter(Boolean)
+		.map((call) => ({
+			call,
+			// `git pf` is a push as well when `pf` is an alias for one.
+			meant: aliasCommands(call)
+				.map((alias) => gitCall(alias.cmd))
+				.filter(Boolean),
+		}));
+	oneDirectory = worksInOneDirectory(
+		calls.flatMap(({ call, meant }) => [call, ...meant]),
+	);
+	for (const { call, meant } of calls) {
 		for (const push of [call, ...meant].filter(isPush)) {
 			const unsure = push.unsure || call.unsure;
 			const refused = judgePush({ ...push, unsure });

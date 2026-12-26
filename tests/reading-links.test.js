@@ -61,7 +61,7 @@ function badi({ base, project }, args) {
 			FORCE_COLOR: "0",
 		},
 	});
-	return { status: r.status, out: `${r.stdout}${r.stderr}` };
+	return { status: r.status, out: `${r.stdout}${r.stderr}`, err: r.stderr };
 }
 
 const WS = ".claude/workspace";
@@ -382,6 +382,18 @@ describe("nothing is read or listed through a link", { skip }, () => {
 });
 
 describe("the same commands without links", () => {
+	it("kb says which file it could not read", () => {
+		const big = `[[t]]\n${"x".repeat(10 * 1024 * 1024)}`;
+		const s = sandbox({
+			files: { [`${WS}/big.md`]: big, ".claude/t.md": "# t" },
+		});
+		for (const sub of ["orphans", "stats", "graph"]) {
+			const r = badi(s, ["kb", sub]);
+			assert.equal(r.status, 0, r.err);
+			assert.equal(r.err, "! workspace/big.md is larger than 10485760 bytes\n");
+		}
+	});
+
 	it("content, plugins and commands are listed and read", () => {
 		const s = sandbox({
 			files: {
