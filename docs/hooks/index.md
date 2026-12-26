@@ -7,7 +7,7 @@
 | Hook | Trigger | Purpose |
 |------|---------|---------|
 | `guard-bash.mjs` | PreToolUse(Bash) | Blocks destructive commands in many spellings: recursive forced deletes of any target (also inside the project), forced pushes, `git reset --hard`, `chmod 777`, a download piped into a shell, uploads of credentials files, `dd of=/dev/`, etc. Two stages: patterns over the raw text, which also match inside quotes, comments and here-documents, then a reader of the command that can only refuse more. A command too long or too deeply nested to check is refused. Refusals are logged. |
-| `branch-guard.mjs` | PreToolUse(Bash) | Refuses direct `git commit` on `main`/`master`/`production`; forced pushes to and deletions of those branches and `release/*`, whatever is checked out; forced pushes while `main`, `master` or `release/*` is checked out; forced pushes to a branch given only as a variable; and pushes of another branch onto `main`/`master`/`production`. Forced pushes through a git alias count too. When git does not answer within about five seconds, what depends on the current branch is refused. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `--git-dir` and `--work-tree` are followed; when the repository cannot be told from the command, or after a `cd` into a directory that cannot be entered, commits and forced pushes that do not name their branch are refused as well. A plain `git push origin main` passes. |
+| `branch-guard.mjs` | PreToolUse(Bash) | Refuses direct `git commit` on `main`/`master`/`production`; forced pushes to and deletions of those branches and `release/*`, whatever is checked out; forced pushes while `main`, `master` or `release/*` is checked out; forced pushes to a branch given only as a variable; and pushes of another branch onto `main`/`master`/`production`. Forced pushes through a git alias count too. The guard asks git which repository a directory belongs to, and a branch switch earlier in the line counts for what follows in that repository. When git does not answer within about five seconds, what depends on the current branch is refused; with a slow git this can also happen on a feature branch when the git commands of one line work in several directories. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `--git-dir` and `--work-tree` are followed; when the repository cannot be told from the command, or after a `cd` into a directory that cannot be entered, commits and forced pushes that do not name their branch are refused as well. A plain `git push origin main` passes. |
 
 Both ship in the Claude Code plugin path (v1.16.5+) so plugin users get the same Bash-level protections as npm users.
 
@@ -17,9 +17,9 @@ These need a writable project-local `.claude/` tree:
 
 | Hook | Trigger | Purpose |
 |------|---------|---------|
-| `backup-before-write.mjs` | PreToolUse(Write/Edit) | Copies a file to `.claude/backups/<date>/` before it is modified. Credential files are skipped. |
-| `completeness-gate.mjs` | PreToolUse(Write/Edit) | Refuses writes that contain a secret, an invalid `settings.json`, an oversized `memory.md` or `knowledge-base.md`, or placeholder markers in the knowledge base or an agent definition. |
-| `log-changes.mjs` | PostToolUse(Write/Edit) | Records what changed. |
+| `backup-before-write.mjs` | PreToolUse(Write/Edit/NotebookEdit) | Copies a file to `.claude/backups/<date>/` before it is modified. Only regular files of the project that are reached without a symbolic link are copied. Credential files are skipped. |
+| `completeness-gate.mjs` | PreToolUse(Write/Edit/NotebookEdit) | Refuses writes that contain a secret, an invalid `settings.json`, an oversized `memory.md` or `knowledge-base.md`, or placeholder markers in the knowledge base or an agent definition. |
+| `log-changes.mjs` | PostToolUse(Write/Edit/NotebookEdit) | Records what changed. |
 | `log-failures.mjs` | PostToolUseFailure | Records tool errors. |
 | `log-stop-verdict.mjs` | Stop | Records the stop decision, its reason and any learning. |
 | `pre-compact-handoff.mjs` | PreCompact | Saves state before context compaction. |
@@ -32,7 +32,7 @@ These need a writable project-local `.claude/` tree:
 
 Plugin users who want the full hook suite still get it via `npx @fatihkan/badi init`.
 
-The two command guards are a safety net against mistakes, not a security boundary.
+The two command guards, `guard-bash` and `branch-guard`, are a safety net against mistakes, not a security boundary. They do not recognise every way to write a command.
 
 ## Registration and timeouts
 

@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/npm/dm/@fatihkan/badi?color=00d4ff&style=flat-square" alt="npm downloads per month" />
   <img src="https://img.shields.io/npm/dt/@fatihkan/badi?color=00d4ff&style=flat-square" alt="npm total downloads" />
   <img src="https://img.shields.io/npm/l/@fatihkan/badi?color=00d4ff&style=flat-square" alt="license" />
-  <img src="https://img.shields.io/badge/tests-2903%20passing-00d4ff?style=flat-square" alt="tests" />
+  <img src="https://img.shields.io/badge/tests-2950%20passing-00d4ff?style=flat-square" alt="tests" />
   <img src="https://img.shields.io/badge/node-%3E%3D20.11-00d4ff?style=flat-square" alt="node" />
 </p>
 
@@ -17,7 +17,7 @@
 npx @fatihkan/badi init && badi doctor   # ~2 minutes
 ```
 
-Beyond the guardrails, badi is a full Claude Code workflow layer — a daily ritual, code review, a virtual eng team, content & SEO — as **30 subagents, 86 commands, and 63 opt-in skills** you enable only when you need them. Works with Cursor, Gemini CLI, Windsurf, AGENTS.md, and Qwen Code too. Built for the latest Claude — **Opus 4.8 / Sonnet 5 / Fable 5** · 2903 passing tests · MIT.
+Beyond the guardrails, badi is a full Claude Code workflow layer — a daily ritual, code review, a virtual eng team, content & SEO — as **30 subagents, 86 commands, and 63 opt-in skills** you enable only when you need them. Works with Cursor, Gemini CLI, Windsurf, AGENTS.md, and Qwen Code too. Built for the latest Claude — **Opus 4.8 / Sonnet 5 / Fable 5** · 2950 passing tests · MIT.
 
 ## Demo
 
@@ -37,7 +37,7 @@ You could hand-roll your own slash commands and agents — many people do. Badi 
 - **Curated, not assembled** — 30 subagents and 86 commands that already work together (a virtual eng team, code review, content, mobile/SEO), instead of writing and maintaining each one yourself.
 - **One source, six harnesses** — author once in `.claude/`; compile to Claude Code, Cursor, Gemini CLI, Windsurf, AGENTS.md, and Qwen Code. Qwen Code is the only non-Claude target that carries the hooks, so the guardrails come with it.
 - **Opt-in by default** — skills load zero tokens until a prompt needs them, and profiles hide the commands you don't use.
-- **Tested** — 2903 passing tests, with releases gated on a docs/security sync check.
+- **Tested** — 2950 passing tests, with releases gated on a docs/security sync check.
 
 ## Install Options (v1.30.1+)
 
@@ -109,7 +109,7 @@ Claude is the canonical source. Qwen/Cursor/Gemini/Windsurf/AGENTS.md adapters c
 | **Market & App Store research** | `badi market discover/reviews/difficulty/wishlist/gaps` — competitor maps, demand×supply matrix (Reddit + App Store), opportunity gap cross-analysis; the `/market` command + `market-research` skill wrap the `market-researcher` agent for niche/opportunity synthesis |
 | **Multi-harness support (v1.12+, expanded v1.30+)** | Claude Code, Cursor, Gemini CLI, Windsurf, AGENTS.md, Qwen Code — same `.claude/` source, 6 targets |
 | **Observability (v1.29+) + self-telemetry (v1.30+)** | Read Claude Code transcripts (`badi stats --session/--models/--cost`, `badi search`, `badi session`) + emit own command events (`badi events list/stats`, BADI_TELEMETRY=off to disable) |
-| **2903 passing tests** | CLI integration, harness adapters, schema/bundler/publish, watcher/scheduler, market, design, profile management, hook fail-safe resilience, secret-scan hardening, plugin manifest schema, transcript-reader, event emitter, vault frontmatter, hook-path anchoring, scoop manifest sync, settings-derived doctor hooks, consolidated semver, branch-guard cwd-awareness, deterministic stats fixtures, directory-module help-doctor |
+| **2950 passing tests** | CLI integration, harness adapters, schema/bundler/publish, watcher/scheduler, market, design, profile management, hook fail-safe resilience, secret-scan hardening, plugin manifest schema, transcript-reader, event emitter, vault frontmatter, hook-path anchoring, scoop manifest sync, settings-derived doctor hooks, consolidated semver, branch-guard cwd-awareness, deterministic stats fixtures, directory-module help-doctor |
 | **Content engine (English)** | Template inheritance, auto-generated posts, threads, newsletters, podcasts, case studies |
 | **WordPress + SEO + ASO + Mobile modules** | WP-CLI/REST, 20+ SEO checks, App Store + Play Store, crash/deeplink/OTA scaffolding |
 | **Modular architecture** | 38 command modules, `lib/harnesses/` adapter layer, ~6MB `.claude/` tree |
@@ -633,11 +633,11 @@ badi doctor          # Verify the 14 hooks are present, current and registered
 
 If the problem persists:
 ```bash
-badi update --force  # Also overwrite commands, agents, skills-vault, CLAUDE.md and settings.json
+badi update --force  # Also overwrite the other files badi installed, for every tool set up here
 badi init --force    # Fully reinstall (user customizations are lost)
 ```
 
-`update --force` keeps `memory.md`, `knowledge-base.md`, `workspace/` and `plugins/`. It saves `settings.json`, `CLAUDE.md` and changed hook scripts to the backup directory first; changes to other shipped files, such as commands and agents, are not saved.
+`update --force` keeps `memory.md`, `knowledge-base.md`, `workspace/` and `plugins/`. It saves `.claude/settings.json`, `CLAUDE.md`, `.qwen/settings.json`, `QWEN.md` and changed hook scripts to `.claude/backups/` first (not in a project without a `.claude` directory). Changes to other shipped files are not saved: commands, agents, the vaults, `AGENTS.md`, `GEMINI.md`, `.windsurfrules`, and the commands, rules and agents of Cursor and Qwen Code. Commit your own edits first. `--dry-run` lists what would be replaced, and `--harness <id>` limits the update to one tool.
 
 ### `... is a symbolic link; badi does not follow links inside a project`
 
@@ -704,7 +704,7 @@ See `lib/update-check.js`, `.claude/hooks/dependency-audit.mjs` and `lib/command
 
 ```bash
 npm install
-npm test           # 2903 tests across 434 suites
+npm test           # 2950 tests across 445 suites
 npm run lint       # Biome code-quality checks
 npm run format     # Biome formatting
 ```
@@ -713,7 +713,7 @@ npm run format     # Biome formatting
 
 | Version | Summary |
 |---------|---------|
-| **v1.39.0** | **Security hardening across hooks, watchers, plans and audits.** `guard-bash` and `branch-guard` now also read a command the way a shell does, so other spellings of the same destructive command are refused, and a push is judged by its destination rather than only the checked-out branch. Dependency audits run on an isolated copy outside the project, and an audit that did not run is no longer reported as clean. A plan approval is recorded in the user's config directory and bound to the plan's content, so a cloned repository cannot approve its own plan; installed watchers are pinned to the bytes that were reviewed, and their reports stay in one directory. Private-address checks cover DNS answers and redirects, credential files are no longer backed up, hook logs and backups stay out of git, and the container runs unprivileged. `badi update` now keeps the shipped hook scripts current and repairs old hook registrations in `settings.json`, badi no longer writes through symbolic links in a project, and skills ship with read-only pre-approval. Also fixes `/review --comment`, the `/team` delegation flow and the mirror publishing workflow. **After upgrading, once per existing project:** run `badi update`, approve plans again and reinstall watchers; existing slash commands and agents are renewed only by `badi update --force`, which saves no copy of them; the CHANGELOG lists every behavior change. 1335 → 2903 tests. |
+| **v1.39.0** | **Security hardening across hooks, watchers, plans and audits.** `guard-bash` and `branch-guard` now also read a command the way a shell does, so other spellings of the same destructive command are refused, and a push is judged by its destination rather than only the checked-out branch. Dependency audits run on an isolated copy outside the project, and an audit that did not run is no longer reported as clean. A plan approval is recorded in the user's config directory and bound to the plan's content, so a cloned repository cannot approve its own plan; installed watchers are pinned to the bytes that were reviewed, and their reports stay in one directory. Private-address checks cover DNS answers and redirects, credential files are no longer backed up, hook logs and backups stay out of git, and the container runs unprivileged. `badi update` now keeps the shipped hook scripts current and repairs old hook registrations in `settings.json`, badi no longer writes through symbolic links in a project, and skills ship with read-only pre-approval. Also fixes `/review --comment`, the `/team` delegation flow and the mirror publishing workflow. **After upgrading, once per existing project:** run `badi update`, approve plans again and reinstall watchers; existing slash commands and agents are renewed only by `badi update --force`, which saves no copy of them; the CHANGELOG lists every behavior change. 1335 → 2950 tests. |
 | **v1.38.1** | **`badi list --hooks` fix + refreshed demo.** `list --hooks` filtered by the old `.sh` extension after hooks migrated to Node `.mjs`, so it silently reported `Hooks (0)` on every real install; now matches `.mjs` (keeps `.sh` for legacy) and skips `_`-prefixed helpers, with a regression test that asserts the real count rather than just the word "Hook". The demo (`assets/demo.gif`) was rebuilt to install first, show the 14 safety hooks and a healthy `doctor`, and carry the current fleet counts instead of the long-stale `22 / 77 / 12 / 24`. 1333 → 1335 tests. |
 | **v1.38.0** | **Security-hardening batch from an external-repo review.** Ran `/market` + `/ceo-review` + `/team` over five external repos via a `/workflows` fan-out; the adversarial gate killed or deferred every net-new feature idea, so this release only sharpens existing surfaces. The always-on `completeness-gate` now blocks a credential embedded in a URL authority and a secret carried as a URL query parameter (plain URLs are not flagged). A new `doctor` check and CI test flag a `PreToolUse`/`PostToolUse` matcher that names a tool outside the real Claude vocabulary — "present but dead," the class of defect behind v1.37.0's invalid `SessionStart` matchers. Six agents that consume external content gain an untrusted-input boundary (fetched/read content is data, never instructions). `/system-audit` + `auditor` gain an `INCONCLUSIVE` grade-floor so a mandatory check that never ran can't be averaged into a pass, and `/review` now requires evidence per finding. A new CI test greps exactly what npm ships against a denylist of analyzed-but-not-adopted third-party repos — it caught three pre-existing name leaks, now fixed. `/deps-update` documents the native minimum-release-age cooldown flag. 1325 → 1333 tests. |
 | **v1.37.0** | **Qwen Code harness + a silent hook defect fixed.** Adds `badi init --harness qwen` — the 6th harness and the first non-Claude target that carries the *blocking* hooks, not just the process layer, because Qwen Code implements `PreToolUse` hooks that can deny a tool call plus subagents and per-file commands. Tool ids are translated for the target (`Bash` → `run_shell_command`, `Write\|Edit\|NotebookEdit` → `write_file\|edit\|notebook_edit`); the hook scripts are *not* forked, since they resolve the project root from git rather than `$CLAUDE_PROJECT_DIR`. Porting them exposed that badi's own `SessionStart` matchers (`"new"`/`"resumed"`) were not real source values — `session-reset`, `dependency-audit` and `post-compact-resume` had never fired, leaving the `pre-compact-handoff → compact → post-compact-resume` flow broken in half. Fixed, with regression tests that guard hook *wiring* (a correct hook that never runs raises no error). 1322 → 1335 tests. |
