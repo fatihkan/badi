@@ -13,12 +13,21 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
 1. Run `badi update`, then start a new Claude Code session. The hook-side fixes
    below only reach a project that way, and `badi doctor` fails until it is
    done. If `update` names a symbolic link, put a real directory or file there
-   and run it again. Slash commands and agents that are already in the project stay
-   as they are; `badi update --force` brings the new ones, without saving a
-   copy of the old ones.
-2. Run `badi plan approve <slug>` again for every plan that should stay
+   and run it again.
+2. Renew the slash commands and agents if `update` prints "Not updated:" with
+   the number that differ from the shipped ones. A plain update keeps the files a
+   project already has, so the prompts of this release that ask first and keep
+   secret values out of reports do not arrive with it. Run
+   `badi update --force` for them (`--dry-run` shows what it would do). It
+   replaces every file badi ships under `.claude/` and `CLAUDE.md`, and saves
+   copies of `settings.json`, `CLAUDE.md` and changed hook scripts only. Commit
+   or copy your own edits to commands, agents and `.claude/skills-vault/` first,
+   and put your entries in `settings.json` and `CLAUDE.md` back afterwards.
+   Memory, the knowledge base, `workspace/`, plugins, activated skills and files
+   under names of your own stay.
+3. Run `badi plan approve <slug>` again for every plan that should stay
    approved. Approvals made by an earlier version read as pending.
-3. Run `badi agent install <name>` again for every installed watcher. Until
+4. Run `badi agent install <name>` again for every installed watcher. Until
    then its scheduled runs are not pinned (`badi agent list` marks them). A
    watcher with a shell check needs `--yes` when there is no terminal.
 
@@ -282,12 +291,16 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   it. `plugin`, `commands`, `content`, `kb`, `ai token`, `ai prompt-test`,
   `ai memory-diff`, `dev bundle`, `dev docker-lint`, `dev env-check`,
   `release` and `publish` name the link instead of following it. `badi list`
-  names linked skills and plugins, and `badi plan list` and `status` name a
-  linked plan or marker file and say that it has to be removed. **Behavior
-  change:** where a directory or file the command needs is a link, it exits 1,
-  also for a `.env` you linked on purpose; `ai token` leaves out a linked
-  `CLAUDE.md` with a note; an installed watcher behind a link stops running on
-  schedule.
+  says that a directory is a link instead of listing what is behind it, and names
+  linked skills and plugins. `badi plan list` and `status` name a linked plan or
+  marker file and say that it has to be removed; the JSON of `plan status` has
+  them in the new field `links`. **Behavior change:** where a directory or file
+  the command needs is a link, it exits 1, also for a `.env` you linked on
+  purpose. `badi list` and `ai token` go on without it, and `ai token` does not
+  count a linked `CLAUDE.md`. `plugin doctor` exits 1 for a linked plugin,
+  `content post` when one of the directories it checks for duplicates is a link
+  (`--force` skips that check). An installed watcher behind a link stops running
+  on schedule. The `content` commands leave out files over 10 MiB with a note.
 - **Skills ship with read-only pre-approval.** `allowed-tools` in a skill lists
   tools that Claude Code may use without asking while the skill is active. All
   63 shipped skills now list only `Read`, `Grep` and `Glob`; 62 of them listed
@@ -310,10 +323,11 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   that depend on it; try again. Other commands still pass.
 - **`branch-guard` judges the repository a command names.** It follows
   `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `--git-dir` and `--work-tree`
-  and judges a commit or push by the branch of that repository as well.
-  **Behavior change:** when it cannot tell which repository the command works
-  in, for example after a `cd` into a directory that cannot be entered, it
-  refuses commits and forced pushes, on feature branches too.
+  and judges a commit, or a forced push of the current branch, by the branch of
+  that repository as well. **Behavior change:** when it cannot tell which
+  repository the command works in, for example after a `cd` into a directory that
+  cannot be entered, it refuses commits and forced pushes that do not name their
+  branch, on feature branches too. Run `git` from inside the repository then.
 - **An internal error in a command guard refuses the command.** When
   `guard-bash` or `branch-guard` hits an error while checking a command, it
   refuses the command and says so, instead of letting it through. A guard that
@@ -340,11 +354,11 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   allowed are, for example, `find . -name '*.log' -delete`,
   `python -m json.tool` after a download, copying a public key or a certificate
   such as `fullchain.pem`, and logging in with a private key.
-- **The new guards were compared with the previous ones.** During development,
-  about 52,500 checks of command variants and 1.8 million of random
-  recombinations were run through both, and nothing that was refused before was
-  allowed. The final version was compared again on about 2,200 commands, with
-  the same result, and refuses none of a list of about 700 everyday commands.
+- **The new guards were compared with the previous ones.** The final version and
+  the previous one were given about 118,000 checks, 60,000 of them random
+  recombinations of commands, and nothing that was refused before was allowed. It
+  refuses none of a list of about 700 everyday commands, and 11 of a second list
+  of about 1,000 that the previous version allowed.
   This shows no regression in what was tried; it does not show that every
   dangerous command is caught.
 - **Project configuration no longer decides what `design`, `dev deps`, `wp` and
@@ -706,14 +720,23 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
 - **A project set up for another tool was treated as a Claude Code one.** This
   happened to a project with only the Qwen Code setup, and to a Cursor, Gemini,
   Windsurf or AGENTS.md project with a `.claude` directory, for example for a
-  watcher.
-  Plain `badi doctor` failed there and plain `badi update` added Claude Code
-  files. Both now look at the other setup alone, unless `CLAUDE.md`,
-  `.claude/CLAUDE.md` or `.claude/settings.local.json` exists, or a
-  `.claude/settings.json`, which beside a Qwen Code setup counts only when it is
-  from before badi 1.37.0. When it is not clear whether a Qwen Code project also
-  uses Claude Code, both say so and name the command for it. `--harness claude`
-  still selects Claude Code.
+  watcher. Plain `badi doctor` failed there and plain `badi update` added Claude
+  Code files. Beside another tool's files, both now count Claude Code in only when
+  `CLAUDE.md`, `.claude/CLAUDE.md` or `.claude/settings.local.json` exists, or a
+  `.claude/settings.json`. Beside a Qwen Code setup that last file counts only when
+  it is from before badi 1.37.0, because later versions write it for Qwen Code
+  too. A Qwen Code project set up with this version is therefore checked as one
+  and nothing else. One set up with 1.37.0 to 1.38.1 is as well, but each plain
+  `update` and `doctor` adds that Claude Code was left out, why that is not
+  certain, and the command to use if the project does use it
+  (`badi update --harness claude`). The note does not change the exit code. A
+  Claude Code project from 1.37.0 or later that also has Qwen Code files and has
+  lost its `CLAUDE.md` looks the same and is treated as Qwen Code only; that
+  command brings the file back.
+- **`badi skills clear` stopped at a directory it did not know.** With a
+  directory in `.claude/skills` whose name badi does not give a skill, such as
+  `My_Skill`, `clear` and `reset` ended with an error. They now reset the other
+  skills, name the directories they left in place and exit 0.
 - **`badi agent create --dry-run` wrote the watcher file.** It now shows the
   file and writes nothing.
 - **Smaller fixes.** Files with very long names get a backup before they are

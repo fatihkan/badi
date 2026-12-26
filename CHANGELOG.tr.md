@@ -13,12 +13,22 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
 1. `badi update` calistirin, sonra yeni bir Claude Code oturumu acin. Asagidaki
    hook tarafi duzeltmeleri bir projeye yalnizca bu yolla ulasir; yapilana kadar
    `badi doctor` basarisiz olur. `update` bir symlink adi verirse oraya gercek
-   bir dizin ya da dosya koyup yeniden calistirin. Projede zaten bulunan slash
-   komutlari ve ajanlar oldugu gibi kalir; yenilerini `badi update --force`
-   getirir, eskilerin kopyasini saklamaz.
-2. Onayli kalmasi gereken her plan icin `badi plan approve <slug>` komutunu
+   bir dizin ya da dosya koyup yeniden calistirin.
+2. `update`, gonderilenlerden farkli olanlarin sayisiyla "Not updated:" yazarsa
+   slash komutlarini ve ajanlari yenileyin. Duz update projede zaten bulunan
+   dosyalari korur; bu surumun once soran ve sir degerlerini raporlara yazmayan
+   prompt'lari bu yuzden onunla gelmez. Bunlar icin `badi update --force`
+   calistirin (`--dry-run` ne yapacagini gosterir). Bu komut, badi'nin
+   `.claude/` altinda gonderdigi her dosyanin ve `CLAUDE.md`'nin yerine
+   yenisini koyar; yalnizca `settings.json`, `CLAUDE.md` ve degisen hook
+   script'lerinin kopyasini saklar. Komutlarda, ajanlarda ve
+   `.claude/skills-vault/` altinda kendi duzenlemeleriniz varsa once commit edin
+   ya da kopyalayin; `settings.json` ve `CLAUDE.md`'deki kendi girdilerinizi
+   sonra geri koyun. Hafiza, knowledge base, `workspace/`, plugin'ler, etkin
+   skill'ler ve kendi adlarinizi tasiyan dosyalar kalir.
+3. Onayli kalmasi gereken her plan icin `badi plan approve <slug>` komutunu
    yeniden calistirin. Onceki surumle verilen onaylar pending okunur.
-3. Kurulu her watcher icin `badi agent install <name>` komutunu yeniden
+4. Kurulu her watcher icin `badi agent install <name>` komutunu yeniden
    calistirin. O zamana kadar zamanlanmis calismalari sabitsizdir
    (`badi agent list` bunlari isaretler). Shell check'i olan bir watcher,
    terminal yokken `--yes` ister.
@@ -291,13 +301,18 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   gostermiyor ve calistirmiyor. `plugin`, `commands`, `content`, `kb`,
   `ai token`, `ai prompt-test`, `ai memory-diff`, `dev bundle`,
   `dev docker-lint`, `dev env-check`, `release` ve `publish` linki izlemek
-  yerine adini soyluyor. `badi list` linklenmis skill ve plugin'leri, `badi plan
-  list` ve `status` da linklenmis plan ya da isaret dosyasini adiyla soyluyor ve
-  silinmesi gerektigini belirtiyor. **Davranis degisikligi:** komutun ihtiyac
-  duydugu bir dizin ya da dosya link ise komut 1 ile cikiyor, bilerek
-  linklediginiz bir `.env` icin de; `ai token` linklenmis bir `CLAUDE.md`'yi
-  notla disarida birakiyor; linkin arkasindaki kurulu bir watcher artik
-  zamanlanmis calismiyor.
+  yerine adini soyluyor. `badi list`, link olan bir dizinin arkasindakileri
+  listelemek yerine onun link oldugunu yaziyor, linklenmis skill ve plugin'leri de
+  adiyla soyluyor. `badi plan list` ve `status`, linklenmis plan ya da isaret
+  dosyasini adiyla soyluyor ve silinmesi gerektigini belirtiyor; `plan status`
+  JSON'unda bunlar yeni `links` alaninda. **Davranis degisikligi:** komutun
+  ihtiyac duydugu bir dizin ya da dosya link ise komut 1 ile cikiyor, bilerek
+  linklediginiz bir `.env` icin de. `badi list` ve `ai token` onsuz devam ediyor,
+  `ai token` linklenmis bir `CLAUDE.md`'yi saymiyor. `plugin doctor` linklenmis
+  bir plugin icin, `content post` ise ayni icerik var mi diye baktigi dizinlerden
+  biri link oldugunda 1 ile cikiyor (`--force` bu kontrolu atliyor). Linkin
+  arkasindaki kurulu bir watcher artik zamanlanmis calismiyor. `content`
+  komutlari 10 MiB'tan buyuk dosyalari notla disarida birakiyor.
 - **Skill'ler salt okunur on onayla geliyor.** Bir skill'deki `allowed-tools`,
   skill etkinken Claude Code'un sormadan kullanabilecegi araclari listeler.
   Gonderilen 63 skill'in hepsi artik yalnizca `Read`, `Grep` ve `Glob`
@@ -322,10 +337,11 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   diger push'lari reddediyor; yeniden deneyin. Diger komutlar geciyor.
 - **`branch-guard` komutun gosterdigi repoyu degerlendiriyor.** `GIT_DIR`,
   `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `--git-dir` ve `--work-tree`'yi izliyor;
-  commit ya da push'u o reponun branch'ine gore de degerlendiriyor. **Davranis
-  degisikligi:** komutun hangi repoda calistigini anlayamadiginda, ornegin
-  girilemeyen bir dizine `cd`'den sonra, commit'leri ve zorla push'lari
-  reddediyor, feature branch'lerde de.
+  bir commit'i ya da acik branch'in zorla push'unu o reponun branch'ine gore de
+  degerlendiriyor. **Davranis degisikligi:** komutun hangi repoda calistigini
+  anlayamadiginda, ornegin girilemeyen bir dizine `cd`'den sonra, commit'leri ve
+  branch adi vermeyen zorla push'lari reddediyor, feature branch'lerde de. O
+  durumda `git`'i reponun icinden calistirin.
 - **Komut guard'indaki bir ic hata komutu reddediyor.** `guard-bash` ya da
   `branch-guard` bir komutu kontrol ederken hata alirsa komutu gecirmek yerine
   reddediyor ve bunu soyluyor. Baslayamayan, sonlandirilan ya da suresi dolan
@@ -352,11 +368,11 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   `-c 'rimraf ...'` icinde de taniniyor. Ornegin `find . -name '*.log' -delete`, indirmeden sonra
   `python -m json.tool`, public bir anahtari ya da `fullchain.pem` gibi bir
   sertifikayi kopyalamak ve ozel anahtarla oturum acmak hala serbest.
-- **Yeni guard'lar oncekilerle karsilastirildi.** Gelistirme sirasinda komut
-  cesitlemeleriyle yaklasik 52.500, rastgele birlestirmelerle 1,8 milyon
-  kontrol iki surumde de calistirildi; onceden reddedilip izin verilen komut
-  cikmadi. Son hali yaklasik 2.200 komutla yeniden karsilastirildi, sonuc ayni;
-  yaklasik 700 gunluk komutluk listeden hicbirini reddetmiyor. Bu, denenenlerde
+- **Yeni guard'lar oncekilerle karsilastirildi.** Son hali ve onceki surum,
+  60.000'i komutlarin rastgele birlestirmesi olan yaklasik 118.000 kontrolden
+  gecirildi; onceden reddedilip simdi izin verilen komut cikmadi. Yaklasik 700
+  gunluk komutluk listeden hicbirini reddetmiyor; yaklasik 1.000 komutluk ikinci
+  bir listeden onceki surumun izin verdigi 11'ini reddediyor. Bu, denenenlerde
   bir gerileme olmadigini gosterir; her tehlikeli komutun yakalandigini
   gostermez.
 - **`design`, `dev deps`, `wp` ve `plugin install`'in ne calistiracagina artik
@@ -723,12 +739,22 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   yalnizca Qwen Code kurulu projelerde ve ornegin bir watcher icin `.claude`
   dizini olan Cursor, Gemini, Windsurf ya da AGENTS.md projelerinde oluyordu. Duz
   `badi doctor` orada basarisiz oluyor, duz `badi update` Claude Code dosyalari
-  ekliyordu. Ikisi de artik yalnizca diger kuruluma bakiyor; `CLAUDE.md`,
-  `.claude/CLAUDE.md`, `.claude/settings.local.json` ya da
-  `.claude/settings.json` varsa Claude Code'u da hesaba katiyor (sonuncusu, Qwen
-  Code kurulumunun yaninda yalnizca badi 1.37.0 oncesindense). Bir Qwen Code
-  projesinin Claude Code'u da kullanip kullanmadigi belli degilse ikisi de bunu ve
-  gereken komutu yaziyor. `--harness claude` hala Claude Code'u seciyor.
+  ekliyordu. Baska bir aracin dosyalari varken ikisi de Claude Code'u artik
+  yalnizca `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/settings.local.json` ya da
+  `.claude/settings.json` varsa hesaba katiyor. Bu son dosya, Qwen Code
+  kurulumunun yaninda yalnizca badi 1.37.0 oncesindense sayiliyor, cunku sonraki
+  surumler onu Qwen Code icin de yaziyor. Bu surumle kurulan bir Qwen Code projesi
+  boylece yalnizca Qwen Code projesi olarak kontrol ediliyor. 1.37.0 ile 1.38.1
+  arasinda kurulan da oyle, ama her duz `update` ve `doctor` Claude Code'un
+  disarida birakildigini, bunun neden kesin olmadigini ve proje onu kullaniyorsa
+  gereken komutu (`badi update --harness claude`) da yaziyor. Bu not cikis kodunu
+  degistirmiyor. 1.37.0 ya da sonrasindan kalma, Qwen Code dosyalari da olan ve
+  `CLAUDE.md`'sini kaybetmis bir Claude Code projesi ayni gorunuyor ve yalnizca
+  Qwen Code sayiliyor; o komut dosyayi geri getiriyor.
+- **`badi skills clear`, tanimadigi bir dizinde duruyordu.** `.claude/skills`
+  icinde `My_Skill` gibi, badi'nin bir skill'e vermeyecegi adda bir dizin varsa
+  `clear` ve `reset` hatayla bitiyordu. Artik diger skill'leri sifirliyor, yerinde
+  biraktigi dizinleri adiyla soyluyor ve 0 ile cikiyor.
 - **`badi agent create --dry-run` watcher dosyasini yaziyordu.** Artik dosyayi
   gosteriyor ve hicbir sey yazmiyor.
 - **Kucuk duzeltmeler.** Cok uzun adli dosyalar uzerine yazilmadan once
