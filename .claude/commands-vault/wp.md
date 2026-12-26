@@ -13,6 +13,8 @@ If the user has registered sites, show them; otherwise suggest adding one:
 ```bash
 badi wp add [alias] [url] --method [wp-cli|rest]
 ```
+If an application password is needed, let the user run this command in their own terminal. Do not
+ask for the password in the conversation, and never repeat it in output, notes or commands.
 
 ### Step 2: Site Status
 ```bash
@@ -43,7 +45,12 @@ badi wp security [alias]
 - Is DISALLOW_FILE_EDIT defined
 - The `admin` user and the admin count
 
-### Step 5: Bulk Update (Careful!)
+### Step 5: Updates (only after a yes)
+An update changes the live site and cannot simply be undone. Before running one, show the site
+(alias and URL), the exact command and the pending versions, ask whether a current backup exists,
+then wait for a clear yes in this conversation. A yes covers that one site and target only, and
+no answer means no. The CLI does not ask again.
+
 ```bash
 badi wp update [alias] all                  # Core + plugins + themes (120s timeout)
 badi wp update [alias] core                 # Core only

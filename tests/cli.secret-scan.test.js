@@ -86,10 +86,11 @@ describe("secret-scan: pure helpers", () => {
 	it("maskSecret stars out short values", () => {
 		assert.equal(maskSecret("abc"), "***");
 		assert.equal(maskSecret("12345678"), "********");
+		assert.equal(maskSecret("123456789abcdef"), "*".repeat(15));
 	});
 
-	it("maskSecret partially hides long values", () => {
-		assert.equal(maskSecret("1234567890abcdef"), "1234...cdef");
+	it("maskSecret shows only the start of long values", () => {
+		assert.equal(maskSecret("1234567890abcdef"), "1234...");
 	});
 
 	it("scanContent only fires with the context filter when it matches", () => {

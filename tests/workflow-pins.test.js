@@ -32,10 +32,24 @@ describe("workflows", () => {
 		});
 	}
 
-	it("the template keeps the job token out of the checkout", () => {
+	it("the templates keep the job token out of the checkout", () => {
+		for (const file of [
+			"dist/github-actions/security-review.yml",
+			"_bootstrap/badi-skills/.github/workflows/validate.yml",
+		]) {
+			assert.match(
+				read(file),
+				/uses: actions\/checkout@.*\n\s+with:\n(?:\s+(?:#|ref:|fetch-depth:).*\n)*\s+persist-credentials: false\n/,
+				file,
+			);
+		}
+	});
+
+	it("the review template says what pinning does not cover", () => {
 		const text = read("dist/github-actions/security-review.yml");
-		assert.match(text, /persist-credentials: false/);
 		assert.doesNotMatch(text, /prompt-injection hardening/);
+		assert.match(text, /without a fixed version/);
+		assert.match(text, /Project settings in the pull request/);
 	});
 
 	it("make clean keeps the lockfile and make install uses it", () => {

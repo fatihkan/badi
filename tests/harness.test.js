@@ -39,8 +39,14 @@ const CLI = resolve(__dirname, "..", "bin", "badi.js");
 const PKG_ROOT = resolve(__dirname, "..");
 const SRC = resolve(PKG_ROOT, ".claude");
 
+const boxes = [];
+after(() => {
+	for (const box of boxes) rmSync(box, { recursive: true, force: true });
+});
 function mkTmp() {
-	return mkdtempSync(join(tmpdir(), "badi-harness-"));
+	const box = mkdtempSync(join(tmpdir(), "badi-harness-"));
+	boxes.push(box);
+	return box;
 }
 
 // Home, config and state of a child process stay in the test's own directory,

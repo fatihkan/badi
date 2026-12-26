@@ -37,7 +37,12 @@ Rules:
 - < 100 characters (< 70 preferred)
 - WHY > WHAT (the commit history must stay readable)
 
-### Step 5: Check + Commit with the Badi CLI
+### Step 5: Check + Commit with the Badi CLI (only after a yes)
+
+Show the staged files and the proposed message, then wait for a clear yes in this conversation.
+No second question is needed if the user has already asked for exactly this commit. Commit only
+what is staged, never on the default branch, and do not push. If the diff contains a secret, do
+not commit: report the kind of secret, file and line only, never the value.
 
 ```bash
 # Guidance only

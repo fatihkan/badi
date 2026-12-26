@@ -50,6 +50,8 @@ Run the security-scanner agent via the Agent tool:
 - Check security headers (CORS, CSP, X-Frame-Options)
 - Review the auth configuration
 - Look for known vulnerability patterns (SQL injection, XSS vectors)
+- For a secret, report the kind of secret, file and line only, never the value, in the agent's
+  answer, the log file and the report card below
 
 ### Step 5: Security Status Assessment
 - GREEN: No known security issues

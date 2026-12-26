@@ -53,3 +53,5 @@ Detailed explanation.
 - Be specific; no filler words
 - Match the project style
 - Flag risks
+- Return text only: Bash is for reading the diff and history. Do not run a git or gh command that changes the repository or a pull request
+- If the diff contains a secret, report the kind of secret, file and line only, never the value, and keep it out of the generated text

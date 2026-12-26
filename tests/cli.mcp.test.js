@@ -2,7 +2,14 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -190,6 +197,46 @@ describe("mcp serve JSON-RPC", () => {
 		]);
 		const text = responses[0].result.content[0].text;
 		assert.match(text, /seo/);
+	});
+
+	it("does not list what a linked skills directory points to", {
+		skip: process.platform === "win32",
+	}, async () => {
+		const outside = mkdtempSync(join(tmpdir(), "badi-mcp-outside-"));
+		const call = (id, name) => ({
+			jsonrpc: "2.0",
+			id,
+			method: "tools/call",
+			params: { name, arguments: {} },
+		});
+		const calls = [
+			call(1, "badi.skills.list"),
+			call(2, "badi.skills.available"),
+		];
+		try {
+			mkdirSync(join(outside, "PRIVATE-NAME"));
+			// Linked entries inside the directory are not listed either.
+			for (const rel of ["skills", "skills-vault"]) {
+				symlinkSync(outside, join(dir, ".claude", rel, "elsewhere"));
+			}
+			for (const r of (await rpc(dir, calls)).responses) {
+				const text = r.result.content[0].text;
+				assert.deepEqual(Object.values(JSON.parse(text)), [["seo"]]);
+			}
+			for (const rel of ["skills", "skills-vault"]) {
+				const at = join(dir, ".claude", rel);
+				renameSync(at, `${at}-old`);
+				symlinkSync(outside, at);
+			}
+			const { responses } = await rpc(dir, calls);
+			assert.equal(responses.length, 2);
+			for (const r of responses) {
+				assert.match(r.error.message, /is a symbolic link/);
+				assert.ok(!JSON.stringify(r).includes("PRIVATE-NAME"));
+			}
+		} finally {
+			rmSync(outside, { recursive: true, force: true });
+		}
 	});
 
 	it("resources/read reads the badi://memory file", async () => {

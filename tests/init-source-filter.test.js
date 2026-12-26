@@ -43,6 +43,9 @@ const SHIPPED = [
 	"skills-vault/development/SKILL.md",
 	"settings.json",
 	"command-index.md",
+];
+// In the package as templates for `badi agent create`, never in a project.
+const PACKAGE_ONLY = [
 	"watchers/project-health.md",
 	"watchers/deploy-watchdog.md",
 ];
@@ -72,7 +75,7 @@ const MARKER = "PRIVATE-CHECKOUT-STATE";
 
 function makeDirtySource() {
 	const src = mkdtempSync(join(tmpdir(), "badi-src-"));
-	for (const rel of [...SHIPPED, ...PRIVATE, ...SEEDED]) {
+	for (const rel of [...SHIPPED, ...PACKAGE_ONLY, ...PRIVATE, ...SEEDED]) {
 		const p = join(src, ...rel.split("/"));
 		mkdirSync(dirname(p), { recursive: true });
 		writeFileSync(

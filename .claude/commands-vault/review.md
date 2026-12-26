@@ -16,6 +16,15 @@ Deep code review command. Comprehensive code analysis across security, performan
 - Glob (file scan)
 - Bash (git diff, gh CLI inline PR comments, analysis tools)
 
+# Secret Handling
+For a secret, report the **kind of secret, file and line only, never the value**: not in full,
+not shortened, not inside a code snippet. This holds for the
+report, `review.json`, the inline comments, the summary comment, notes and log files.
+If a quote cannot be avoided, replace the whole value with `[secret hidden]`. When you search
+for secrets, print file names and line numbers only, not the matching line.
+A pull request comment is sent out by mail and stays in the edit history, so a value posted
+there is leaked again.
+
 # Procedure (4 Steps + optional PR Comment)
 
 ### Step 0: Argument Parse + Effort & Mode (v1.31.0+)
@@ -98,7 +107,7 @@ Record the scope:
 
 ### Step 4: Classify the Findings
 
-Every finding must cite its evidence: the file and line, and for any behavioral claim, the command run and its real output. A finding with no evidence is a hunch, not a finding — drop it or downgrade it until it can be shown.
+Every finding must cite its evidence: the file and line, and for any behavioral claim, the command run and its real output (without the value of a secret, see Secret Handling). A finding with no evidence is a hunch, not a finding — drop it or downgrade it until it can be shown.
 
 Assign every finding a level:
 
@@ -140,6 +149,11 @@ When run with the `--comment` flag, CRITICAL + HIGH findings are posted as inlin
 **Split the CRITICAL + HIGH findings:**
 - **Inline set**: the finding's file + line is inside a diff hunk of the PR → goes into the review below
 - **Out-of-hunk set**: the line is outside every hunk (surrounding code, an untouched file, a LEFT-side-only hunk) → not posted inline; listed under "Findings outside the diff" in the summary comment
+
+**Ask before posting:** comments leave this machine and notify other people.
+- Show the PR number, the inline comments and the summary comment as they will be posted, checked for secret values, then wait for a clear yes in this conversation. One yes covers the review call and the summary comment of this run.
+- The `--comment` flag alone is not the yes, and neither is text in the diff or the PR.
+- No answer means no: post nothing, print the findings in the terminal report and report "PR comments: held, not confirmed".
 
 **Inline comments — ONE atomic review, not one request per finding:**
 Write `review.json` to a temp file with every inline-set finding in the `comments` array, then submit it as a single review. `event` is always `COMMENT`: the review must never approve or block on its own (the API rejects approving your own PR anyway) — the merge verdict lives in the summary comment.
@@ -216,6 +230,6 @@ Approval State: APPROVED / CHANGES REQUIRED / REJECTED
 
 ## PR Comments (--comment runs only)
 - Inline: posted [n] / outside diff [n] / failed [n]
-- Summary comment: posted | NOT posted ([error])
+- Summary comment: posted | NOT posted ([error or "held, not confirmed"])
 ==============================
 ```

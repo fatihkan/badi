@@ -74,24 +74,75 @@ let _projectRootCache = null;
 // A hook must not wait for a git that hangs (a dead network disk, a lock). Node
 // waits for a child to end after the signal of a timeout, so it has to be one
 // that the child cannot ignore. The hooks only ask git questions.
-const GIT_LIMIT = { timeout: 1500, killSignal: "SIGKILL" };
+const GIT_MS = 1500;
+const BRANCH_MS = 5000; // for the branch, on which a refusal depends
 
 /**
- * Detect the project root. git rev-parse --show-toplevel; falls back to cwd.
- * Memoized.
+ * Runs git in `dir`. `text` is what it prints, "" when it fails. `silent` says
+ * that it gave no answer at all: it ran out of time or was ended by a signal.
+ * That is not the same as "not a repository" or "no such branch".
+ */
+function runGit(dir, args, timeout) {
+	try {
+		const text = execFileSync("git", args, {
+			encoding: "utf-8",
+			stdio: ["ignore", "pipe", "ignore"],
+			timeout,
+			killSignal: "SIGKILL",
+			...(dir ? { cwd: dir } : {}),
+		});
+		return { text: text.trim(), silent: false };
+	} catch (e) {
+		return { text: "", silent: e?.code === "ETIMEDOUT" || Boolean(e?.signal) };
+	}
+}
+
+/**
+ * Detect the project root. git rev-parse --show-toplevel; falls back to cwd, or
+ * to what the disk says when git does not answer. Memoized.
  */
 export function projectRoot() {
 	if (_projectRootCache !== null) return _projectRootCache;
-	try {
-		_projectRootCache = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-			encoding: "utf-8",
-			stdio: ["ignore", "pipe", "ignore"],
-			...GIT_LIMIT,
-		}).trim();
-	} catch {
-		_projectRootCache = process.cwd();
-	}
+	const { text, silent } = runGit("", ["rev-parse", "--show-toplevel"], GIT_MS);
+	const cwd = process.cwd();
+	_projectRootCache = text || (silent && repositoryOnDisk(cwd)) || cwd;
 	return _projectRootCache;
+}
+
+/** Is `dir` what git takes for a repository (`.git`, or a bare one)? */
+function isGitDir(dir) {
+	try {
+		const head = readRegularFile(join(dir, "HEAD"), 1024)?.toString("utf-8");
+		return (
+			/^(ref:\s*refs\/|[0-9a-f]{40})/.test(head ?? "") &&
+			statSync(join(dir, "objects")).isDirectory() &&
+			statSync(join(dir, "refs")).isDirectory()
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Top level of the repository `dir` is in, found without git: the nearest
+ * directory with a `.git`, or "" when there is none. Null when git may see it
+ * differently.
+ */
+function repositoryOnDisk(dir) {
+	if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) return null;
+	try {
+		for (let at = realpathSync.native(dir); ; at = dirname(at)) {
+			const git = join(at, ".git");
+			if (isGitDir(git) || isGitDir(at)) return at;
+			if (existsSync(git)) {
+				const link = readRegularFile(git, 4096)?.toString("utf-8");
+				return link?.startsWith("gitdir:") ? at : null;
+			}
+			if (dirname(at) === at) return "";
+		}
+	} catch {
+		return null;
+	}
 }
 
 /**
@@ -99,21 +150,12 @@ export function projectRoot() {
  * @param {string} [dir] working directory; defaults to the process cwd.
  */
 export function branchOf(dir) {
-	return gitOutput(dir, "branch", "--show-current");
+	return runGit(dir, ["branch", "--show-current"], BRANCH_MS).text;
 }
 
 /** What a git command prints in `dir`; "" when it fails or takes too long. */
 export function gitOutput(dir, ...args) {
-	try {
-		return execFileSync("git", args, {
-			encoding: "utf-8",
-			stdio: ["ignore", "pipe", "ignore"],
-			...GIT_LIMIT,
-			...(dir ? { cwd: dir } : {}),
-		}).trim();
-	} catch {
-		return "";
-	}
+	return runGit(dir, args, GIT_MS).text;
 }
 
 /**
@@ -1618,8 +1660,7 @@ class ShellWalker {
 		const next = to === "-" ? state.previous : resolve(before, to ?? homeDir());
 		if (push) state.dirs.push(before);
 		state.previous = before;
-		if (statSync(next, { throwIfNoEntry: false })?.isDirectory())
-			state.cwd = next;
+		if (isDirectory(next)) state.cwd = next;
 	}
 
 	findActions({ args, texts, sudo }, ctx) {
@@ -1634,6 +1675,15 @@ class ShellWalker {
 			cmds.push(...this.run(command, { ...this.apart(ctx), redirs: [], sudo }));
 		}
 		return cmds;
+	}
+}
+
+/** False as well when it cannot be told: a loop of links, a name too long. */
+function isDirectory(path) {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return false;
 	}
 }
 
@@ -1783,16 +1833,11 @@ const GIT_COMMANDS = new Set(
 	).split(" "),
 );
 const MAX_ALIASES = 5; // that lead to one another
-const configured = new Map(); // directory and name -> the alias git knows
 
 /** The alias `name` in the configuration git reads in `dir`, or "". */
 function configuredAlias(dir, name) {
-	const key = `${dir}\n${name}`;
-	if (!configured.has(key)) {
-		spend(GIT_COST);
-		configured.set(key, gitOutput(dir, "config", "--get", `alias.${name}`));
-	}
-	return configured.get(key);
+	const value = askGit(dir, "config", "--get", `alias.${name}`);
+	return value === NO_ANSWER ? "" : value;
 }
 
 /**
@@ -1833,25 +1878,49 @@ const repositories = new Map(); // directory -> top level of its repository
 /** Top level of the repository `dir` is in, or `dir`; looked up once. */
 export function repositoryOf(dir) {
 	if (!repositories.has(dir)) {
-		spend(GIT_COST);
-		repositories.set(
-			dir,
-			gitOutput(dir, "rev-parse", "--show-toplevel") || dir,
-		);
+		spend(1000);
+		const top =
+			repositoryOnDisk(dir) ?? askGit(dir, "rev-parse", "--show-toplevel");
+		repositories.set(dir, top === NO_ANSWER ? dir : top || dir);
 	}
 	return repositories.get(dir);
 }
 
+/**
+ * What the guards get from a git that was out of time or ended by a signal. No
+ * branch has this name; a guard that needs the answer for a refusal refuses.
+ */
+export const NO_ANSWER = `${UNKNOWN}(git)`;
+
+// The longest each guard can take, of the 30 s it is registered with: 3 s on the
+// clock (MAX_MS, which stands still while git runs), 5 s for all its questions to
+// git together and 1.5 s for the project root, 9.5 s in all. The branch may take
+// what is left of the 5 s, any other question half of them at most.
+const ANSWER_MS = BRANCH_MS / 2;
+let gitTime = BRANCH_MS;
 const answers = new Map();
 
-/** gitOutput() for the second stage: once per question, and it counts. */
-export function askGit(dir, ...args) {
+/** The answer of git for the guards, once per question; or NO_ANSWER. */
+export function gitAnswer(dir, ...args) {
 	const key = JSON.stringify([dir, args]);
 	if (!answers.has(key)) {
-		spend(GIT_COST);
-		answers.set(key, gitOutput(dir, ...args));
+		const left = Math.floor(gitTime);
+		const limit = args[0] === "branch" ? left : Math.min(left, ANSWER_MS);
+		const started = performance.now();
+		const { text, silent } =
+			limit > 0 ? runGit(dir, args, limit) : { silent: true };
+		const took = performance.now() - started;
+		gitTime -= took;
+		if (budget.until) budget.until += took;
+		answers.set(key, silent ? NO_ANSWER : text);
 	}
 	return answers.get(key);
+}
+
+/** gitAnswer() for the second stage, where it counts as work. */
+export function askGit(dir, ...args) {
+	if (!answers.has(JSON.stringify([dir, args]))) spend(GIT_COST);
+	return gitAnswer(dir, ...args);
 }
 
 /** Branches no push may delete, overwrite or, for the first three, bypass. */
@@ -3524,11 +3593,15 @@ function writePlanRecord(key, record) {
 	}
 }
 
-/** The plan's bytes, read once. null unless the plan is a regular file. */
+/**
+ * The plan's bytes, read once. null unless the plan is a regular file in real
+ * directories.
+ */
 function readPlanBytes(mdPath) {
 	try {
-		// A link would let the repository choose which file is read, and a
-		// pipe or device would hang the hook.
+		// A link, at the plan or on the way to it, would let the repository
+		// choose which file is read, and a pipe or device would hang the hook.
+		if (!linkFreeDir(dirname(mdPath))) return null;
 		if (!lstatSync(mdPath).isFile()) return null;
 		return readFileSync(mdPath);
 	} catch {

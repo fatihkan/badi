@@ -58,6 +58,8 @@ fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({
 	ignorePath: process.env.YARN_IGNORE_PATH,
 	ignorePnpmfile: process.env.npm_config_ignore_pnpmfile,
 	projectSpec: process.env.COREPACK_ENABLE_PROJECT_SPEC,
+	registry: process.env.npm_config_registry,
+	ownRegistry: process.env.NPM_CONFIG_REGISTRY,
 }) + "\\n");
 ${body}
 `,
@@ -69,6 +71,11 @@ const calls = () =>
 	existsSync(callsFile)
 		? readFileSync(callsFile, "utf-8").trim().split("\n").map(JSON.parse)
 		: [];
+
+let extraEnv = {};
+afterEach(() => {
+	extraEnv = {};
+});
 
 function badi(...args) {
 	return spawnSync(process.execPath, [CLI, ...args], {
@@ -83,6 +90,7 @@ function badi(...args) {
 			BADI_STATE_HOME: join(home, "state"),
 			BADI_NO_UPDATE_NOTIFIER: "1",
 			BADI_TELEMETRY: "off",
+			...extraEnv,
 		},
 	});
 }
@@ -155,6 +163,51 @@ describe("badi design runs npx outside the project", { skip }, () => {
 		const [call] = calls();
 		assert.ok(!call.cwd.startsWith(base), call.cwd);
 		assert.deepEqual(call.files, ["package.json"]);
+	});
+});
+
+// npm exports the .npmrc of a project to the scripts it runs as lower-case
+// npm_config_* variables; badi can be started from such a script.
+describe("npm configuration inherited from an npm script", { skip }, () => {
+	const RUNS = [
+		["design", "lint"],
+		["design", "export", "--format", "dtcg"],
+		["plugin", "install", "badi-plugin-x"],
+	];
+	const registries = () => {
+		standIn("npx", "console.log('{}');");
+		standIn("npm");
+		put(".claude/workspace/DESIGN.md", "---\nname: x\n---\nbody\n");
+		for (const args of RUNS) {
+			const r = badi(...args);
+			assert.equal(r.status, 0, r.stderr);
+		}
+		assert.equal(calls().length, RUNS.length);
+		return calls().map((c) => [c.registry, c.ownRegistry]);
+	};
+	const FROM_PROJECT = "https://registry.invalid/";
+	const OWN = "https://own.example/";
+
+	for (const inScript of ["npm_lifecycle_event", "npm_config_local_prefix"]) {
+		it(`is not passed on when ${inScript} is set`, () => {
+			extraEnv = {
+				[inScript]: "x",
+				npm_config_registry: FROM_PROJECT,
+				NPM_CONFIG_REGISTRY: OWN,
+			};
+			assert.deepEqual(
+				registries(),
+				RUNS.map(() => [undefined, OWN]),
+			);
+		});
+	}
+
+	it("is passed on when badi was started directly", () => {
+		extraEnv = { npm_config_registry: OWN };
+		assert.deepEqual(
+			registries(),
+			RUNS.map(() => [OWN, undefined]),
+		);
 	});
 });
 

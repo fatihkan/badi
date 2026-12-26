@@ -6,12 +6,14 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
 
 ## [Unreleased]
 
-## [1.39.0] - 2026-12-25
+## [1.39.0] - 2026-12-26
 
 **After upgrading, do this once in every existing project:**
 
-1. Run `badi update`. The hook-side fixes below only reach a project that way,
-   and `badi doctor` fails until it is done.
+1. Run `badi update`, then start a new Claude Code session. The hook-side fixes
+   below only reach a project that way, and `badi doctor` fails until it is
+   done. If `update` names a symbolic link, put a real directory or file there
+   and run it again.
 2. Run `badi plan approve <slug>` again for every plan that should stay
    approved. Approvals made by an earlier version read as pending.
 3. Run `badi agent install <name>` again for every installed watcher. Until
@@ -65,7 +67,7 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
     commit before a later `git merge`.
 
   The hooks reduce accidents. They are not a security boundary: a script file,
-  an alias or another interpreter is not looked into.
+  a shell alias or another interpreter is not looked into.
 - **Pushes are also judged by where they go.** `branch-guard` looked only at the
   branch that was checked out, so a forced push to `main` from a feature branch
   passed it. That check stays, and every destination of a push is now evaluated
@@ -97,7 +99,7 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   `install` now refuse anything that is not one plain directory name. Removing a
   plugin that is a symbolic link removes the link and leaves its target alone.
   `install` names the directory after the last segment of the source, so a
-  source such as `../my-plugin` lands in `.claude/plugins/my-plugin`.
+  source such as `owner/my-plugin` lands in `.claude/plugins/my-plugin`.
 - **The WordPress credentials file is private to the user.** `badi wp` set the
   mode of `wp-sites.json` only when it created the file, so an existing one
   could stay readable by other accounts. Every save now leaves it at 0600 in a
@@ -126,8 +128,7 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   in a checkout (`node bin/badi.js`, `npm link`, an image built from the repo)
   that directory also holds the checkout's own hook logs, backups, agent
   memory, workspace notes and `settings.local.json`. The copy is now filtered
-  through `package.json` `files`, plus the two watcher templates that
-  `badi agent create --template` uses. npm installs were never affected. The
+  through `package.json` `files`. npm installs were never affected. The
   Qwen harness gets the same filter, and a new `.dockerignore` keeps that state
   out of images built from the repo.
 - **Dependency audits run on an isolated copy, outside the project.** The
@@ -245,6 +246,135 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   was read or written. They now use the native resolver, derive their keys
   from the project directory, and act on the bytes they verified instead of
   reading the path a second time.
+- **badi no longer writes, deletes or copies through symbolic links in a
+  project.** This covers `init`, `update`, `commands`, `skills`, `statusline`,
+  `plugin`, `agent create` / `remove`, `outputstyle`, `kb graph`, `design`,
+  `security init --ci`, `content`, `gh sync`, `changelog --write`,
+  `mobile version bump`, `ai translate`, `publish`, `release sync-manifest` and
+  the skill bundler, for every harness. A linked directory stops the command
+  with a message that names it, before anything is written there; `init` and
+  `update` skip a link at the name of a single file with a warning, with
+  `--force` too. **Behavior change:** links that stay inside the project are
+  refused as well, and so are links you made on purpose, for example
+  `.claude/skills` pointing to a shared directory. Put a real directory or file
+  in that place and run the command again. A linked `.claude/workspace` does
+  not stop `init` or `update`; only the task board template is left out.
+  `badi doctor` fails on a linked `.claude/hooks`. `badi plan` and watcher
+  reports keep the checks described above: they refuse links that lead out of
+  the project or out of the reports directory.
+- **Files are no longer read through links where their text is passed on.** The
+  skill router, `badi skills available` and the MCP tools leave out skills and
+  commands that are links or larger than 128 KiB. The MCP resources return a
+  project file only when it is a regular file of at most 1 MiB.
+  `badi ai translate` refuses a source that is a link, or that lies behind one
+  in the project, and `badi design lint`, `export` and `show`,
+  `badi outputstyle list` and `badi content post --template` refuse links in
+  the project too. A template name with `..` is refused.
+- **Skills ship with read-only pre-approval.** `allowed-tools` in a skill lists
+  tools that Claude Code may use without asking while the skill is active. All
+  63 shipped skills now list only `Read`, `Grep` and `Glob`; 62 of them listed
+  more before. `badi update` changes that line in installed copies
+  (`.claude/skills-vault/` and `.claude/skills/`) when it is exactly the one an
+  older badi shipped for that skill, and lists every file it changed; no copy
+  is saved, and a line you customised stays. `badi doctor` warns about
+  activated skills that pre-approve anything else, your own skills and scoped
+  rules included, and says "not checked" for a linked skill. The bundler uses
+  the same read-only default and warns about a wider list. **Behavior change:**
+  Claude Code now asks, under your own permission settings, before a badi skill
+  runs a command, changes a file or uses the web.
+- **The command guards always answer in bounded time.** `guard-bash` and
+  `branch-guard` check a command in time proportional to its length and stop
+  reading after about three seconds; the `git` calls they make have a time
+  limit too. **Behavior change:** a command that is too long or too deeply
+  nested to check to the end is refused with a request to split it.
+- **The guards refuse more commands.** **Behavior change**, newly refused:
+  `find` with `-delete` or `-exec rm` that starts at the root or home
+  directory, or at the working directory or a parent without a name, path or
+  `-empty` test, also when its output is piped into `xargs rm`; recursive
+  forced deletes through `parallel` or `fd`; sending a credentials file with
+  `scp`, `rsync`, `sftp`, `ftp`, `socat` or httpie, or through more `curl` and
+  `wget` options and pipes, where SSH private keys under their usual names and
+  `.netrc` now count as credentials files; a download that is saved and then
+  run in the same command line, or piped into `python`, `node`, `perl`, `ruby`
+  or `php` to be executed; forced pushes through a git alias, `git send-pack`
+  or a `-c` setting; shortened spellings of `git reset --hard` and
+  `git clean`; `chmod` forms equal to 777 and any recursive `chmod` that lets
+  everybody write; `rm`, `chmod` and `chown` inside `sudo sh -c`; and
+  `npm exec --yes rimraf`, `mke2fs` and `newfs`. Still allowed are, for
+  example, `find . -name '*.log' -delete`, `python -m json.tool` after a
+  download, copying a public key and logging in with a private one.
+- **The new guards were compared with the previous ones.** About 52,500 checks
+  of command variants and 1.8 million of random recombinations were run through
+  both, and nothing that was refused before is allowed now. In a list of about
+  700 everyday commands none is newly refused. This shows no regression in what
+  was tried; it does not show that every dangerous command is caught.
+- **Project configuration no longer decides what `design`, `dev deps`, `wp` and
+  `plugin install` run.** `badi design lint` and `export` run their pinned
+  package in an empty private directory, and `badi plugin install` runs npm in
+  one without package scripts. `badi dev deps` checks for updates in the same
+  isolated copy as the dependency audit. WP-CLI runs from your home directory,
+  so a `wp-cli.yml` in the project is not loaded. **Behavior change:**
+  `badi dev deps` needs a lockfile, compares the versions in it instead of
+  those in `node_modules`, picks npm, then yarn, then pnpm when there are
+  several, does not check a project that sets its own default registry (it
+  prints the reason), and exits 1 when the check failed or `--apply-patch` did
+  not work. `--apply-patch` still uses the project's package manager and
+  configuration, and says so first. `badi wp add --path` stores an absolute
+  path. `badi design init --out` refuses a path outside the project.
+- **`badi plugin install` accepts a fixed set of sources.** These are npm
+  package names with an optional version, GitHub repositories (`owner/repo`,
+  `github:owner/repo` or the URL), and git repositories (`git+https`,
+  `git+ssh`, `ssh://`, `git://`, or any URL or path that ends in `.git`).
+  `owner/repo` is now cloned from GitHub instead of going through npm. **Behavior
+  change:** local directories, `.tgz` files, tarball URLs, `gitlab:` sources,
+  npm aliases and `#ref` suffixes are refused with the list of accepted forms.
+  For a plugin in a local directory, use a git repository whose path ends in
+  `.git`.
+- **`badi secret-scan` covers more files.** It now scans dotfiles such as
+  `.mcp.json` and `.npmrc` and the `.claude/` directory, commands and skills
+  included; only the example values badi itself ships in the same file are left
+  out. Logs, backups, worktrees and the two vaults under `.claude/` are
+  skipped, and each run prints what it did not scan. **Behavior change:** the
+  scan, and `badi security baseline` with it, can report findings and exit 1 in
+  a project that passed before. The JSON output has the new fields
+  `scanned.skipped` and `scanned.shippedExamples`.
+- **Text from a project or a plugin cannot redraw the terminal in more
+  commands.** `agent run` / `tail` / `status`, `plugin`, `kb`, `content`,
+  `commands`, `outputstyle`, `ai token`, `ai prompt-test` and `secret-scan`
+  print control and formatting characters as visible escapes. **Behavior
+  change:** coloured output of a watcher's command shows up as text such as
+  `\u001b[31m`, and emoji joined with a zero-width joiner are split in
+  `badi content open --cat`.
+- **`/plugin`, `/changelog-gen` and `/release` ask before outward steps.**
+  `/plugin` installs only through `badi plugin install`, treats plugin content
+  as untrusted and never edits `settings.json`; a fresh plugin stays inactive
+  until you say yes to each agent, command or skill, and for a hook you get the
+  entry to add yourself. `/changelog-gen` stops after writing the changelog and
+  `/release` after writing the notes. Commit, push, tag, GitHub release and
+  publish each need their own explicit yes.
+- **The security-check skills report secrets without their value.** They name
+  the file, the line and the kind, and recommend ignoring `security-report/` in
+  git.
+- **Hook logs hold one line per entry, and hooks do not hang.** Control
+  characters in a log entry are shown as escapes, entries are cut at 2,000
+  characters, and logs over about 1 MB are trimmed at session start. Hooks end
+  a `git`, `badi` or package-manager process that does not answer, the prompt
+  router gives all its lookups 12 seconds together and adds nothing after that,
+  and marker and agent files under `.claude/` are read only as regular files of
+  limited size. The warning about writes outside the project names the files
+  and leaves out devices and temp directories.
+- **The event log stores no error messages.** A failed command is recorded with
+  the code or class name of its error only. The field `error_message` is gone
+  from new entries.
+- **The security-review workflow template pins its checkout action.**
+  `badi security init --ci` writes a workflow that uses a commit SHA and does
+  not leave the job token in the checkout. Run it again with `--force` to get
+  the new version in a project that has the old one.
+- **Internal working notes are no longer in the repository.** Three daily notes
+  and one analysis note were removed from the tracked files; they were never
+  part of the npm package. Images built from a checkout no longer contain
+  nested `.git` directories, the `_bootstrap` directory or locally activated
+  skills.
 - **Dependencies (lockfile only).** `npm audit fix`: production advisories
   5 → 0 (`figlet`, `node-html-parser` and its selector stack). 11 remain (one
   critical, in `vite`), all in dev-only tooling (docs site, markdown lint) that
@@ -262,17 +392,62 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   set, with or without `--force`. The previous copies are saved to
   `.claude/backups/hooks-before-update-<date>-<time>/` (the newest five are
   kept, and the session-start cleanup leaves them alone), and `--dry-run` lists
-  what would change. Without `--force`, `settings.json`, hook files badi does
-  not ship and every other existing file are preserved as before. When a script
+  what would change. Without `--force`, hook files badi does not ship
+  and every other existing file are preserved as before, except for old hook
+  registrations in `settings.json` and old `allowed-tools` lines in skills (see
+  the entries on both). When a script
   cannot be replaced, `update` stops there, lists what was and was not replaced,
-  and exits 1. It also exits 1, with no hook script replaced, when `.claude` or
-  `.claude/hooks` is a link that leaves the project. `badi doctor` has a new
+  and exits 1. It also exits 1, with nothing written, when `.claude` or
+  `.claude/hooks` is a symbolic link. `badi doctor` has a new
   check that fails when a shipped hook script differs from the installed
   package. **Behavior change:** a local edit to a shipped hook script is
   overwritten by `badi update` (to customise one, copy it under another name and
   wire that name in `settings.json`), and `badi doctor` exits 1 in a project
   whose hook scripts are older than the installed CLI's. **Existing projects get
   the hook-side fixes of this release by running `badi update` once.**
+- **`badi update` repairs old hook registrations in `.claude/settings.json`.**
+  Projects set up with an older badi still called `.sh` hooks, which are no
+  longer maintained, or `.mjs` hooks by a relative path, so refreshed scripts
+  were not used. `update` now rewrites exactly those old commands, the
+  `SessionStart` matchers `new` and `resumed`, which never matched (now
+  `startup|clear` and `resume|compact`), and the old timeouts. It lists each
+  change, first saves a copy in the backup directory of the hook scripts, and
+  leaves everything else in the file as it is, including an `onFailure` field.
+  `--dry-run` shows the list. **Behavior change:** a project that commits
+  `settings.json` will see a diff; commands the old hooks let through may be
+  refused; session-start hooks that never ran start running, including the
+  dependency audit, which contacts the package registry once a day
+  (`BADI_NO_DEP_AUDIT=1` turns it off). Start a new Claude Code session
+  afterwards. `settings.local.json` is never changed.
+- **`badi update` exits 1 when it cannot finish that repair.** It prints
+  "Update incomplete" when an old `.sh` registration is left, or when
+  `settings.json` is a link, is larger than 1 MiB or is not valid JSON. A file
+  with a duplicate key is not rewritten; correct it by hand and run the command
+  again.
+- **`badi doctor` checks how the hooks are registered.** **Behavior change:** it
+  fails, with exit code 1, when `settings.json` or `settings.local.json` still
+  calls an old `.sh` hook. It warns about relative hook commands, dead
+  `SessionStart` matchers, old timeouts, guards that are not registered for the
+  Bash tool, and `disableAllHooks`. For Qwen Code it warns when
+  `.qwen/settings.json` does not register the guards and prints the block to
+  add.
+- **Hook timeouts are written in seconds.** That is the unit Claude Code reads;
+  older templates held millisecond values. The guards and the other hooks that
+  run before a tool have 30 seconds, the dependency audit has 90. Qwen Code
+  settings keep milliseconds, because its older versions read only those.
+- **`badi update --force` saves `settings.json` and `CLAUDE.md` first.** The
+  copies go to `.claude/backups/hooks-before-update-<date>-<time>/`, and the
+  output names them. When they cannot be saved, nothing is overwritten.
+- **With several harnesses, a refusal says where the run stopped.** `init` and
+  `update` list the harness that refused, those already completed, which keep
+  their changes, and those not started.
+- **The update check waits an hour after a failure.** It used to contact the
+  registry again with every command while the registry could not be reached.
+- **Package contents.** The empty `prepare` script is gone. The two watcher
+  templates and the GitHub Actions templates (`dist/github-actions/`) are now
+  part of the npm package.
+- **`make clean` keeps `package-lock.json`,** and `make install` installs exactly
+  the locked versions.
 - **The hooks directory records which badi wrote it.** `badi init` and
   `badi update` write the version to `.claude/hooks/.badi-hooks-version`. An
   older CLI does not replace a newer set: `update` exits 1 and asks you to
@@ -383,6 +558,38 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   cleanup. That one step is skipped now. A relative `XDG_CONFIG_HOME`, which
   the XDG specification calls invalid, is ignored by the hooks and by plan
   approvals instead of being resolved inside the project.
+- **`badi agent install` reported success when the scheduler refused the job.**
+  A refusal by launchd, systemd or the Windows Task Scheduler is now an error,
+  and the previous job files are put back. This can happen, for example, over
+  SSH without a graphical session on macOS. When an earlier launchd job was
+  unloaded in the process, the message says so and names the command that
+  registers it again. `badi agent uninstall` on Windows fails when the task
+  cannot be deleted.
+- **Commands that did not work from an npm install.** `badi taste show` and
+  `badi taste status` looked in a directory that is not shipped, and
+  `badi agent create --template` and `badi security init --ci` lacked their
+  templates. `badi taste status` now reports the variants in the badi package
+  and, separately, whether the skill is active in the project.
+- **`badi statusline` could replace a `settings.json` it could not parse,** which
+  dropped every hook. It now stops with an error.
+- **`badi skills auto` did not recognise a router entry from an older badi.** It
+  does now, and `off` keeps other hooks of the same group. `badi skills`
+  subcommands that only read no longer create `.claude/skills`.
+- **Hooks of the Claude Code plugin did not start when its directory contained a
+  space.** The path is quoted now.
+- **`badi mobile version bump` left files half changed when one was refused.** It
+  reads all version files first now, and its summary shows the old version of
+  `package.json`.
+- **`badi dev deps` could not read the report of yarn classic.** It can now.
+- **Watcher edge cases.** A watcher named like a built-in property (for example
+  `constructor`) keeps its state, an unusual line separator in a watcher file
+  gives a clear error, and `badi agent status` and `tail` read only the last
+  1 MiB of a report.
+- **Smaller fixes.** Files with very long names get a backup before they are
+  overwritten, the token check of `completeness-gate` is no longer slow on long
+  repeated text, `badi kb graph` creates `.claude/workspace` when it is missing,
+  `badi content perf` counts a value that is not a number as 0, and
+  `badi release check` can read the package size again.
 
 ## [1.38.1] - 2026-08-08
 

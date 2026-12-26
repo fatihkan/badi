@@ -35,7 +35,7 @@ mkdirSync(STUBS);
 if (POSIX) {
 	writeFileSync(
 		join(STUBS, "git"),
-		'#!/bin/sh\necho "git $*" >> "$CALLS"\nfor last; do :; done\n/bin/mkdir "$last"\n',
+		'#!/bin/sh\necho "git $*" >> "$CALLS"\necho "cwd=$(/bin/pwd -P)" >> "$CALLS"\nfor last; do :; done\n/bin/mkdir "$last"\n',
 		{ mode: 0o755 },
 	);
 	writeFileSync(
@@ -214,7 +214,12 @@ describe("badi plugin install: directory name", { skip: !POSIX }, () => {
 			"https://example.com/acme/twelve",
 		],
 		["ssh://example.com/acme/thirteen", "thirteen", "git"],
-		["../local/fourteen.git", "fourteen", "git"],
+		[
+			"../local/fourteen.git",
+			"fourteen",
+			"git",
+			() => join(realpathSync(project), "..", "local", "fourteen.git"),
+		],
 		["badi-plugin-four", "four", "npm"],
 		["@acme/badi-plugin-five", "five", "npm"],
 		["six@1.2.0", "six@1.2.0", "npm"],
@@ -231,7 +236,8 @@ describe("badi plugin install: directory name", { skip: !POSIX }, () => {
 			]);
 			const calls = readFileSync(CALLS, "utf-8");
 			assert.ok(calls.startsWith(`${tool} `), calls);
-			assert.ok(calls.includes(`-- ${passedOn}`), calls);
+			const expected = typeof passedOn === "function" ? passedOn() : passedOn;
+			assert.ok(calls.includes(`-- ${expected}`), calls);
 		});
 	}
 
@@ -248,6 +254,27 @@ describe("badi plugin install: directory name", { skip: !POSIX }, () => {
 		assert.equal(dirname(cwd), work);
 		// and nothing of it stays behind
 		assert.deepEqual(readdirSync(work), []);
+	});
+
+	it("git clone does not run in the project", () => {
+		const r = run(["install", "owner/twenty"]);
+		assert.equal(r.status, 0, r.stderr);
+		const calls = readFileSync(CALLS, "utf-8");
+		const work = realpathSync(join(TMP, "home", ".config", "badi", "work"));
+		assert.equal(dirname(calls.match(/^cwd=(.*)$/m)[1]), work);
+		assert.deepEqual(readdirSync(work), []);
+		assert.ok(
+			calls.includes(` ${join(realpathSync(plugins), "twenty")}\n`),
+			calls,
+		);
+	});
+
+	it("says that an npm package is stored and not unpacked", () => {
+		const r = run(["install", "badi-plugin-four"]);
+		assert.equal(r.status, 0, r.stderr);
+		assert.match(r.stdout, /stored as a \.tgz archive.*does not unpack it/);
+		assert.doesNotMatch(r.stdout, /installed successfully|not found/);
+		assert.match(run([]).stdout, /npm package is stored as a \.tgz/);
 	});
 
 	it("refuses sources npm would build, and names the accepted forms", () => {

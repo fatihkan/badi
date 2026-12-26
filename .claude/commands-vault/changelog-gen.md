@@ -50,8 +50,8 @@ changelog is not permission to commit, push, tag, release or publish.
 Use `/ship` for the release itself. It runs the pre-flight gate (tests, lint, secret scan)
 and opens the pull request.
 
-If the user wants a step done here instead, each of these needs its own explicit yes, given
-after you have shown the exact command and what it will affect:
+If the user wants a step done here instead, each of these needs its own explicit yes in this
+conversation, given after you have shown the exact command and what it will affect:
 
 1. **Commit** the changelog and version files, on a release branch
 2. **Push** the release branch

@@ -6,8 +6,8 @@
 
 | Hook | Trigger | Purpose |
 |------|---------|---------|
-| `guard-bash.mjs` | PreToolUse(Bash) | Blocks destructive commands in many spellings: recursive forced deletes of any target (also inside the project), forced pushes, `git reset --hard`, `chmod 777`, a download piped into a shell, uploads of credentials files, `dd of=/dev/`, etc. Two stages: patterns over the raw text, which also match inside quotes, comments and here-documents, then a reader of the command that can only refuse more. Refusals are logged. |
-| `branch-guard.mjs` | PreToolUse(Bash) | Refuses direct `git commit` on `main`/`master`/`production`; forced pushes to and deletions of those branches and `release/*`, whatever is checked out; forced pushes while `main`, `master` or `release/*` is checked out; forced pushes to a branch given only as a variable; and pushes of another branch onto `main`/`master`/`production`. A plain `git push origin main` passes. |
+| `guard-bash.mjs` | PreToolUse(Bash) | Blocks destructive commands in many spellings: recursive forced deletes of any target (also inside the project), forced pushes, `git reset --hard`, `chmod 777`, a download piped into a shell, uploads of credentials files, `dd of=/dev/`, etc. Two stages: patterns over the raw text, which also match inside quotes, comments and here-documents, then a reader of the command that can only refuse more. A command too long or too deeply nested to check is refused. Refusals are logged. |
+| `branch-guard.mjs` | PreToolUse(Bash) | Refuses direct `git commit` on `main`/`master`/`production`; forced pushes to and deletions of those branches and `release/*`, whatever is checked out; forced pushes while `main`, `master` or `release/*` is checked out; forced pushes to a branch given only as a variable; and pushes of another branch onto `main`/`master`/`production`. Forced pushes through a git alias count too. A plain `git push origin main` passes. |
 
 Both ship in the Claude Code plugin path (v1.16.5+) so plugin users get the same Bash-level protections as npm users.
 
@@ -31,3 +31,27 @@ These need a writable project-local `.claude/` tree:
 | `skill-router.mjs` | UserPromptSubmit (opt-in via `badi skills auto on`) | Scores the prompt against the skill vault and injects matching SKILL.md bodies per turn. |
 
 Plugin users who want the full hook suite still get it via `npx @fatihkan/badi init`.
+
+The two command guards are a safety net against mistakes, not a security boundary.
+
+## Registration and timeouts
+
+The hooks are Node scripts, registered in `.claude/settings.json` by a path that starts at the project root:
+
+```json
+{
+  "type": "command",
+  "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-bash.mjs\"",
+  "timeout": 30
+}
+```
+
+`timeout` is in seconds: 90 for `dependency-audit`, 30 for the hooks that run before a tool and for `session-reset`, `pre-compact-handoff` and `skill-router`, 15 for the others. The limits the hooks set for themselves are well below these values. In `.qwen/settings.json` badi writes milliseconds.
+
+When a hook fails or times out, Claude Code lets the tool call continue under its normal permission flow. With Claude Code 2.1.295 or later you can add `"onFailure": "block"` to the `guard-bash` and `branch-guard` entries to refuse the call instead. badi does not set the field. `badi update` and `badi doctor` keep it as it is; `badi update --force` replaces the whole file after saving a copy.
+
+## Updating an older project
+
+`badi update` replaces the shipped hook scripts that differ from the installed badi. In `.claude/settings.json` it rewrites the old `.sh` commands, relative `.mjs` commands, the `SessionStart` matchers `new` and `resumed`, and old timeouts of badi's hooks. Previous copies go to `.claude/backups/hooks-before-update-<date>-<time>/`. Everything else in the file is kept, and `settings.local.json` is never changed. Start a new Claude Code session afterwards.
+
+`badi doctor` fails while a settings file still calls an old `.sh` hook, and warns when the guards are not registered for the Bash tool. A `.claude` or `.claude/hooks` that is a symbolic link is refused by `init` and `update`.

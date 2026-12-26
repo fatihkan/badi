@@ -3,6 +3,16 @@ HTTP API endpoint testing. Send GET/POST/PUT/DELETE requests, analyze status + r
 # Required Tools
 - Bash (badi dev api-test)
 
+# Safety Rules
+- GET and HEAD requests to the URL the user named need no question. POST, PUT, PATCH and DELETE
+  can change or delete data: unless the target is a local development server, show the method, the
+  URL and the body, then wait for a clear yes in this conversation. No answer means no.
+- Never write the value of a token, password, cookie or API key into the conversation, a report or
+  a file. Pass it from an environment variable (`$TOKEN`), not as text in the command.
+- The CLI prints request headers, response headers and the body as they are. When you report a
+  result, leave out `Authorization`, `Cookie` and `Set-Cookie` values and tokens in the body, or
+  replace them with `[secret hidden]`.
+
 # Procedure
 
 ### Step 1: Simple GET
@@ -28,7 +38,7 @@ badi dev api-test https://api.example.com/health \
 
 # Multiple headers
 badi dev api-test https://api.example.com/data \
-  --header "Authorization: Bearer X" \
+  --header "Authorization: Bearer $TOKEN" \
   --header "X-Custom: Y"
 ```
 
@@ -64,7 +74,7 @@ done
 ```bash
 # Login
 badi dev api-test https://api.com/login --method POST --body '{"u":"x","p":"y"}'
-# Take the token, use it
+# The user exports the token as TOKEN; do not repeat it
 badi dev api-test https://api.com/me --header "Authorization: Bearer $TOKEN"
 ```
 

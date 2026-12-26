@@ -61,17 +61,20 @@ import {
 const input = await readStdinJson();
 const command = input.tool_input?.command || "";
 if (!command) process.exit(0);
-startBudget();
 
-const incidentLog = logPath("incident-log.md");
-
+/** Never throws: a log that cannot be written changes no decision. */
 function log(severity, message) {
-	appendLog(incidentLog, incidentLine("GUARD-BASH", severity, message));
+	try {
+		const line = incidentLine("GUARD-BASH", severity, message);
+		appendLog(logPath("incident-log.md"), line);
+	} catch {
+		// not logged
+	}
 }
 
 function block(severity, label, reason) {
-	log(severity, `${label}: ${command}`);
 	writeDecision("block", reason);
+	log(severity, `${label}: ${command}`);
 	process.exit(0);
 }
 
@@ -89,16 +92,24 @@ const refuseSoft = () =>
 		"This command is potentially dangerous. Use a safer alternative.",
 	);
 
+const refuseSaved = () =>
+	block(
+		"WARN",
+		"SOFT BLOCK",
+		"This command is potentially dangerous. It downloads a file and runs it in one go. Download it, look at it, and run it with a separate command, or ask the user to run it.",
+	);
+
 // ─── Stage 1: the raw text (the rules are in _util.mjs) ───
 if (HARD_RULES.some((rule) => rule.test(command))) refuseHard();
 if (SOFT_RULES.some((rule) => rule.test(command))) refuseSoft();
 
 // ─── Stage 2: the same actions in other spellings ───
 // Only reached by a command that stage 1 let through. No rule here may be used
-// to call something safe: a verdict is HARD, SOFT or null for "nothing to add".
+// to call something safe: a verdict is one of these or null for "nothing to add".
 
-const HARD = 2; // never allowed
-const SOFT = 1; // blocked with a hint to do it another way
+const HARD = 3; // never allowed
+const SOFT = 2; // blocked with a hint to do it another way
+const SAVED = 1; // the same, with a hint for a download that is saved and run
 
 /** The path with every link on the way resolved, as far as it exists. */
 function real(path) {
@@ -194,11 +205,23 @@ function checkRemove({ args, texts, cwd }) {
 
 const FIND_BY_NAME =
 	/^-i?(name|path|wholename|regex|lname)$|^-(empty|samefile|inum)$/;
+const FIND_BY_AGE = /^-([acm](time|min)|[acB]?newer|newer[aBcm][aBcmt])$/;
+const FIND_BY_KIND = /^-(size|user|group|perm|links)$/; // not -type
+
+/** Where a `find` starts to delete what it has found, or -1. */
+const deletesAt = (tests) =>
+	tests.findIndex(
+		(t, i) =>
+			t === "-delete" ||
+			(/^-exec(dir)?$/.test(t) &&
+				/^(.*\/)?g?(rm|unlink)$/.test(tests[i + 1] ?? "")),
+	);
 
 /**
  * Where a `find` starts: "" for a specific directory, "root" for root or home,
  * "here" for the working directory, its parents or none given. `picks` says that
- * a test by name (or -empty) narrows down what it finds.
+ * a test by name (or -empty) narrows down what it finds, `narrows` that this or
+ * one by age, size, owner or mode does. Tests after the delete do not count.
  */
 function findScope({ args, texts, cwd }) {
 	const starts = [];
@@ -212,38 +235,37 @@ function findScope({ args, texts, cwd }) {
 	}
 	const tests = texts.slice(i);
 	const either = tests.some((t) => /^(-or?|,)$/.test(t));
-	const picks =
+	const end = deletesAt(tests);
+	const before = end < 0 ? tests : tests.slice(0, end);
+	const has = (re, negated = false) =>
 		!either &&
-		tests.some((t, k) => {
-			if (!FIND_BY_NAME.test(t) || /^(!|-not)$/.test(tests[k - 1] ?? ""))
-				return false;
-			return t === "-empty" || !onlyGlob(tests[k + 1] ?? "");
+		before.some((t, k) => {
+			if (!re.test(t)) return false;
+			if (!negated && /^(!|-not)$/.test(before[k - 1] ?? "")) return false;
+			return t === "-empty" || !onlyGlob(before[k + 1] ?? "");
 		});
+	const picks = has(FIND_BY_NAME);
+	// `! -newer x` is how one asks for what is older.
+	const narrows = picks || has(FIND_BY_AGE, true) || has(FIND_BY_KIND);
 	// `$X/` is `/` when X has no value.
 	const places = (starts.length ? starts : ["."])
 		.filter((p) => !(picks && p.includes(UNKNOWN)))
 		.map((p) => p.replaceAll(UNKNOWN, ""));
 	const is = (test) => places.some((p) => test(p, cwd));
 	const place = is(isRootOrHome) ? "root" : is(isHereOrAbove) ? "here" : "";
-	return { place, picks, tests };
+	return { place, picks, narrows, deletes: end >= 0 };
 }
 
 /** How bad it is to delete whatever this `find` finds. */
-function deletesFound({ place, picks }) {
+function deletesFound({ place, picks, narrows }) {
 	if (place === "root") return picks ? SOFT : HARD;
-	return place === "here" && !picks ? SOFT : null;
+	return place === "here" && !narrows ? SOFT : null;
 }
 
 /** `find … -delete` and `find … -exec rm`. */
 function checkFind(cmd) {
 	const scope = findScope(cmd);
-	const deletes = scope.tests.some(
-		(t, i) =>
-			t === "-delete" ||
-			(/^-exec(dir)?$/.test(t) &&
-				/^(.*\/)?g?(rm|unlink)$/.test(scope.tests[i + 1] ?? "")),
-	);
-	return deletes ? deletesFound(scope) : null;
+	return scope.deletes ? deletesFound(scope) : null;
 }
 
 /** `find … | xargs rm`: the same delete, when nothing in between picks. */
@@ -594,9 +616,19 @@ const looksSecret = (text) =>
 const readsFrom = ({ redirs }, isSecret) =>
 	redirs.some((r) => r.op === "<" && r.targets.some(isSecret));
 
-/** What isCredentialFile() finds, less public keys and templates. */
+/** A certificate or public key by its usual name: `fullchain.pem`, `my-ca.pem`. */
+function isPublicPem(text) {
+	const name = text.replace(/^.*[\\/]/, "");
+	const usual =
+		/^([\w.-]*[.-])?(fullchain|chain|cert|certificate|ca|ca-bundle|ca-cert|public|pub)\.pem$/i;
+	// `key-cert.pem` holds both, as a rule.
+	return usual.test(name) && !/key|\.env/i.test(name);
+}
+
+/** What isCredentialFile() finds, less what is public and templates. */
 const isSecretFile = (text) =>
 	isCredentialFile(text) &&
+	!isPublicPem(text) &&
 	!/\.pub$|(^|[/._-])(example|sample|template|dist|tpl)([._-][^/]*)?$/i.test(
 		text,
 	);
@@ -842,13 +874,23 @@ function judgeGit(call) {
 
 /** Writes by redirection to directories that belong to the system. */
 function checkRedirects(cmd) {
-	const root = real(projectRoot());
 	// posix: these are the names the shell uses, on Windows as well.
 	const paths = filesWritten(cmd)
 		.map((t) => posix.normalize(isAbsolute(t) ? t : posix.join(cmd.cwd, t)))
-		.filter((t) => !within(real(t), root));
+		.filter((t) => /^((\/private)?\/etc|\/usr|\/opt)\//i.test(t))
+		.filter((t) => !inProject(t));
 	if (paths.some((t) => /^(\/private)?\/etc\//i.test(t))) return HARD;
-	return paths.some((t) => /^\/(usr|opt)\//i.test(t)) ? SOFT : null;
+	return paths.length ? SOFT : null;
+}
+
+/** False when the project root cannot be told: that excuses nothing. */
+function inProject(path) {
+	try {
+		return within(real(path), real(projectRoot()));
+	} catch (e) {
+		if (isTooMuch(e)) throw e;
+		return false;
+	}
 }
 
 /** Does a symbolic mode give everybody everything, or others the right to write? */
@@ -884,14 +926,32 @@ function checkChmod(texts) {
 	return recursive && writable ? SOFT : null;
 }
 
+const NPM_WITH_VALUE =
+	/^(-[cCw]|--(call|workspace|prefix|registry|cache|userconfig|script-shell|loglevel|tag|otp))$/;
+
+/** What `npm exec` fetches and runs: `--package` and the first operand. */
+function npmPackages(texts) {
+	const packages = [];
+	for (let i = 1; i < texts.length; i++) {
+		const t = texts[i];
+		const given = /^(?:-p|--package)(?:=(.*))?$/s.exec(t);
+		if (given) packages.push(given[1] ?? texts[++i] ?? "");
+		else if (NPM_WITH_VALUE.test(t)) i++;
+		else if (t === "--" || !t.startsWith("-")) {
+			packages.push((t === "--" ? texts[i + 1] : t) ?? "");
+			break;
+		}
+	}
+	return packages;
+}
+
 /** `npx --yes rm`, also as `npm exec --yes`. */
 function runsPackagedRemove(name, texts) {
-	const npx = name === "npx" || (name === "npm" && /^(exec|x)$/.test(texts[0]));
-	return (
-		npx &&
-		texts.some((t) => /^(-y|--yes(=true)?)$/.test(t)) &&
-		texts.some((t) => /^([^-].*[-/])?(rm|rimraf)([-@]|$)/.test(t))
-	);
+	if (!texts.some((t) => /^(-y|--yes(=true)?)$/.test(t))) return false;
+	if (name === "npx")
+		return texts.some((t) => /^([^-].*[-/])?(rm|rimraf)([-@]|$)/.test(t));
+	if (name !== "npm" || !/^(exec|x)$/.test(texts[0])) return false;
+	return npmPackages(texts).some((t) => /^(rm|rimraf)(@.*)?$/.test(t));
 }
 
 /**
@@ -903,7 +963,6 @@ function check(cmd, saved, files) {
 	spend(texts.length + cmd.upstream.length * 4);
 	if (runsDownload(cmd, saved) || leaksCredentials(cmd)) return HARD;
 	if (feedsShell(cmd) || interpretsDownload(cmd, saved)) return HARD;
-	if (runsSaved(cmd, files)) return HARD;
 	if (/^(mkfs(\.|$)|mke2fs$|newfs(_|$))/.test(name)) return HARD;
 	if (name === "dd") {
 		const device = /^of=\/dev\/(?!(null|stdout|stderr|fd\/\d+)$)/i;
@@ -920,13 +979,14 @@ function check(cmd, saved, files) {
 	if (removed || written) return Math.max(removed, written);
 	if (sudo && /^(rm|chmod|chown)$/.test(name)) return SOFT;
 	if (runsPackagedRemove(name, texts)) return SOFT;
-	return null;
+	return runsSaved(cmd, files) ? SAVED : null;
 }
 
 let worst = 0;
 let cmds = null;
 let tooMuch = false;
 try {
+	startBudget();
 	cmds = analyzeCommand(command, input.cwd || process.cwd());
 	const saved = new Set(cmds.flatMap(savedDownloads));
 	const files = new Set();
@@ -946,6 +1006,7 @@ try {
 }
 if (worst === HARD) refuseHard();
 if (worst === SOFT) refuseSoft();
+if (worst === SAVED) refuseSaved();
 if (tooMuch) block("WARN", "TOO MUCH TO CHECK", TOO_MUCH_REASON);
 
 // ─── LOG WARNINGS (not blocked, but recorded) ───
@@ -976,12 +1037,14 @@ function outsideWrites() {
 	const targets = cmds
 		? cmds.flatMap(filesWritten)
 		: [...command.matchAll(/>\s*(\/[^\s;|&)'"]*)/g)].map((m) => m[1]);
-	const root = projectRoot();
-	const own = [root, real(root), ...TEMP, tmpdir(), real(tmpdir())];
-	const outside = targets
+	const files = targets
 		.filter((t) => t.startsWith("/"))
 		.map((t) => posix.normalize(t))
-		.filter((t) => !NOT_A_FILE.test(t) && !own.some((dir) => within(t, dir)));
+		.filter((t) => !NOT_A_FILE.test(t));
+	if (!files.length) return [];
+	const root = projectRoot();
+	const own = [root, real(root), ...TEMP, tmpdir(), real(tmpdir())];
+	const outside = files.filter((t) => !own.some((dir) => within(t, dir)));
 	return [...new Set(outside)];
 }
 

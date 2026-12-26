@@ -5,6 +5,14 @@ Project-wide secret/credential scan command. AWS/GCP/GitHub/npm/Stripe/OpenAI/An
 # Required Tools
 - Bash (badi secret-scan command invocation)
 
+# Secret Handling
+For a secret, report the **kind of secret, file and line only, never the value**: not in full,
+not shortened, not inside a code snippet. This holds for the
+conversation, report and log files, notes, commit messages and pull request comments.
+If a quote cannot be avoided, replace the whole value with `[secret hidden]`. When you search
+for secrets, print file names and line numbers only, not the matching line.
+The CLI prints a shortened form of each match; do not copy that either.
+
 # Procedure
 
 ### Step 1: Define the Scope
@@ -50,12 +58,17 @@ By severity:
 
 ### Step 4: Action Plan
 
-For every finding:
+For every finding, recommend these steps to the user:
 
 1. **Rotate** — Invalidate the secret immediately (it may live in git log)
 2. **Gitignore** — Add the `.env` or secret file to `.gitignore`
 3. **Environment variables** — Use `process.env.X` instead of hardcoded values
 4. **Git history cleanup** — Use `git filter-repo` or `BFG`
+
+Do not rotate a secret or rewrite the git history yourself as part of the scan. A history
+rewrite cannot be undone for people who already cloned, and it needs a forced push. If the user
+asks for it, show the exact commands and what they will affect, then wait for a clear yes in
+this conversation, separately for the rewrite and for the push.
 
 ### Step 5: Future Protection
 

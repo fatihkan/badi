@@ -97,7 +97,8 @@ const BAD_NAMES = [
 const CRONTAB_STAND_IN = `#!/bin/sh
 case "$1" in
 -l)
-	[ -f "$BADI_TEST_CRONTAB" ] || exit 1
+	[ -z "$BADI_TEST_CRONTAB_UNREADABLE" ] || { echo "$BADI_TEST_CRONTAB_UNREADABLE" >&2; exit 1; }
+	[ -f "$BADI_TEST_CRONTAB" ] || { echo "crontab: no crontab for tester" >&2; exit 1; }
 	while IFS= read -r line || [ -n "$line" ]; do
 		printf '%s\\n' "$line"
 	done <"$BADI_TEST_CRONTAB"
@@ -1492,13 +1493,12 @@ describe("badi agent status: a watcher that is refusing its runs", () => {
 		try {
 			calmWatcher(sb);
 			pin(sb, "calm");
-			// The changed file names a report below a plain file. That path
+			// The changed file names a report where a directory is. That path
 			// resolves, but nothing can be written there: the alert goes to the
 			// default report, and status reads the one the file names.
-			mkdirSync(reportsDir(sb), { recursive: true });
-			writeFileSync(join(reportsDir(sb), "sub"), "in the way\n");
+			mkdirSync(join(reportsDir(sb), "taken.md"), { recursive: true });
 			calmWatcher(sb, "calm", [
-				"report_to: .claude/workspace/watcher-reports/sub/calm.md",
+				"report_to: .claude/workspace/watcher-reports/taken.md",
 			]);
 			assert.equal(scheduledRun(sb, "calm").status, 2);
 			assert.equal(scheduledRun(sb, "calm").status, 2);
@@ -1681,6 +1681,85 @@ describe("badi agent install", { skip: !POSIX }, () => {
 	function crontab(sb) {
 		return existsSync(sb.crontab) ? readFileSync(sb.crontab, "utf-8") : "";
 	}
+
+	const OWN_ENTRY = "0 1 * * * users-own-job\n";
+
+	it("a crontab that cannot be read is left alone by install, uninstall and remove", () => {
+		const sb = cronSandbox();
+		const unreadable = {
+			extra: { BADI_TEST_CRONTAB_UNREADABLE: "crontab: temporary failure" },
+		};
+		try {
+			const file = calmWatcher(sb);
+			writeFileSync(sb.crontab, OWN_ENTRY);
+			const first = install(sb, "calm", [], unreadable);
+			assert.equal(first.status, 1);
+			assert.match(first.stderr, /crontab read failed.*temporary failure/);
+			assert.equal(crontab(sb), OWN_ENTRY);
+
+			assert.equal(install(sb, "calm").status, 0);
+			const installed = crontab(sb);
+			assert.ok(installed.startsWith(OWN_ENTRY), installed);
+			const gone = badi(sb, ["agent", "uninstall", "calm"], unreadable);
+			assert.equal(gone.status, 1);
+			assert.match(gone.stderr, /Cannot tell whether 'calm' is registered/);
+			assert.doesNotMatch(gone.stdout, /no installed scheduler/);
+			assert.equal(crontab(sb), installed);
+
+			const removed = badi(sb, ["agent", "remove", "calm"], unreadable);
+			assert.equal(removed.status, 1);
+			assert.match(removed.stderr, /Cannot tell whether 'calm'/);
+			assert.equal(existsSync(file), false);
+			assert.equal(crontab(sb), installed);
+
+			const now = badi(sb, ["agent", "uninstall", "calm"]);
+			assert.equal(now.status, 0, now.stderr);
+			assert.equal(crontab(sb), OWN_ENTRY);
+		} finally {
+			cleanup(sb);
+		}
+	});
+
+	it("only the answer that there is no crontab counts as an empty one", () => {
+		const sb = cronSandbox();
+		const keys = ["PATH", "BADI_TEST_CRONTAB", "BADI_TEST_CRONTAB_UNREADABLE"];
+		const prev = keys.map((key) => [key, process.env[key]]);
+		try {
+			writeFileSync(sb.crontab, OWN_ENTRY);
+			process.env.PATH = sb.bin;
+			process.env.BADI_TEST_CRONTAB = sb.crontab;
+			for (const [said, empty] of [
+				["no crontab for tester", true],
+				["crontab: no crontab for tester", true],
+				["crontab: can't open 'tester': No such file or directory", true],
+				["crontab: can't open 'tester': Permission denied", false],
+				["You (tester) are not allowed to use this program (crontab)", false],
+				["cannot connect to the server", false],
+			]) {
+				process.env.BADI_TEST_CRONTAB_UNREADABLE = said;
+				if (empty) {
+					assert.equal(cron.isInstalled({ name: "api" }), false, said);
+					continue;
+				}
+				assert.throws(() => cron.install(GOOD), /crontab read failed/, said);
+				assert.throws(
+					() => cron.uninstall({ name: GOOD.name }),
+					/crontab read failed/,
+					said,
+				);
+				assert.equal(crontab(sb), OWN_ENTRY, said);
+			}
+			// no crontab command at all
+			rmSync(join(sb.bin, "crontab"));
+			assert.throws(() => cron.uninstall({ name: "api" }), /read failed/);
+		} finally {
+			for (const [key, value] of prev) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			cleanup(sb);
+		}
+	});
 
 	it("registers the job with --scheduled, pins the file, and the job then runs", () => {
 		const sb = cronSandbox();

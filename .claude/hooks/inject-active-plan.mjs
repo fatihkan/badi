@@ -41,9 +41,10 @@ process.on("unhandledRejection", _badiFailSafe);
 //     (prevents the XML-ish wrapper from closing early).
 //   - B2 fix: default cap 200KB -> 50KB (about 6% of Claude's context).
 
-import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
+	linkFreeDir,
 	PLAN_SLUG_RE,
 	projectRoot,
 	readApprovedPlan,
@@ -87,7 +88,11 @@ function entryStat(path) {
 // Plans that carry an `.approved` marker, newest first. The marker only
 // nominates a plan; whether it is approved is decided where it is read.
 function listMarkedPlans(plansDir) {
-	if (!existsSync(plansDir)) return [];
+	// Not through a link at .claude or .claude/plans, wherever it leads.
+	if (!linkFreeDir(plansDir)) {
+		if (entryStat(plansDir)) trace("skip all: a link leads to .claude/plans");
+		return [];
+	}
 	const out = [];
 	for (const f of readdirSync(plansDir)) {
 		if (!f.endsWith(".approved")) continue;

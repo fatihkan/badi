@@ -19,6 +19,14 @@ ALWAYS run these checks before deploying:
 This command does NOT deploy by itself. It evaluates deployment readiness
 and leaves the final decision to the user.
 
+A GO result is not permission to act. Deploying, running a migration, pushing, tagging,
+publishing or changing remote settings is not part of this command. If the user asks for one of
+these afterwards, show the exact command and what it will affect, then wait for a clear yes in
+this conversation. A yes to one step does not cover the next one, and no answer means no.
+
+For a secret, report the kind of secret, file and line only, never the value, also in the
+manifest file and the readiness report. For environment variables, report names only.
+
 ---
 
 ## Section 1: Pre-Deployment Validation

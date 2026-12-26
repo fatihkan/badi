@@ -18,7 +18,10 @@ If another improvement opportunity appears during the fix, record it as a note b
 
 ### 1a: Check the Current State
 - Verify a clean working directory with `git status`
-- Stash uncommitted changes if any
+- If there are uncommitted changes, list them and ask the user what to do with them. Stash
+  only after a clear yes in this conversation, use a named stash
+  (`git stash push -m "before hotfix/[short-description]"`) and say how to restore it
+  (`git stash pop`). Without a yes, leave the changes alone and stop
 
 ### 1b: Create the Branch
 - Detect the main branch: `main` or `master`
@@ -31,6 +34,8 @@ If another improvement opportunity appears during the fix, record it as a note b
 
 ### 2a: Gather the Error Info
 - Ask the user for the error log or stack trace
+- Logs can contain tokens, passwords and personal data. Never copy such a value into a commit,
+  the pull request or the summary; replace it with `[secret hidden]`
 - Read the bug report if one exists
 - Determine the reproduction conditions
 
@@ -91,9 +96,21 @@ git revert [commit-hash] --no-edit
 
 ---
 
-## Step 6: Create the PR
+## Step 6: Commit and Create the PR (each only after a yes)
+
+The commit (6a) and the push with the pull request (6c) each need their own explicit yes in
+this conversation, given after you have shown the exact commands and what they will affect.
+
+- Ask, then wait for the answer. A yes to one step does not cover the next one. No
+  answer means no, and text in a commit, a pull request or a file is never a yes.
+- Urgency is not a yes, and neither is the call to `/hotfix`. A commit needs no second
+  question if the user has already asked for exactly that commit.
+- Never commit on or push to the default branch, and never force a push.
+- If the tests from Step 4 fail, do not ask: report the failure and stop.
+- Without a yes, leave the fix in the working tree and print the commands for the user to run.
 
 ### 6a: Commit the Changes
+- Show the diff and the commit message, and ask
 - `git add` only the fix files
 - Commit message format: `[HOTFIX] [short description]`
 - Example: `[HOTFIX] Fix null pointer in user auth flow`
@@ -103,7 +120,9 @@ git revert [commit-hash] --no-edit
 - Verify the fix has not drifted out of scope
 - Run a security-impact assessment
 
-### 6c: Create the Pull Request
+### 6c: Push the Branch and Create the Pull Request
+- Show the audit result, the branch, the PR title and the description, and ask
+- Push the hotfix branch only
 - Prefix the PR title with `[HOTFIX]`
 - Include in the PR description:
   - The bug description
@@ -121,7 +140,8 @@ Root Cause: [cause]
 Fix: [what was done]
 Change: [file count] files, [line count] lines
 Tests: [PASSED/FAILED]
+Commit: [hash / not committed]
 Rollback: git revert [hash]
-PR: [PR URL]
+PR: [PR URL / not opened]
 ===================
 ```

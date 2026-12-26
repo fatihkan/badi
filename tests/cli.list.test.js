@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -71,5 +78,59 @@ describe("badi list --hooks counts real hooks (not zero)", () => {
 			!output.includes("_util"),
 			"_util.mjs is a shared helper, not a hook, and must not be listed",
 		);
+	});
+});
+
+describe("badi list does not list through links", {
+	skip: process.platform === "win32" && "needs symlinks",
+}, () => {
+	const DIRS = ["agents", "commands", "hooks", "skills", "plugins"];
+	let base;
+	let project;
+	before(() => {
+		base = mkdtempSync(join(tmpdir(), "badi-list-links-"));
+		project = join(base, "project");
+		mkdirSync(join(project, ".claude"), { recursive: true });
+		for (const dir of DIRS) {
+			const real = join(base, "outside", dir);
+			mkdirSync(join(real, "elsewhere-dir"), { recursive: true });
+			writeFileSync(join(real, "elsewhere.md"), "x\n");
+			writeFileSync(join(real, "elsewhere.mjs"), "x\n");
+			symlinkSync(real, join(project, ".claude", dir));
+		}
+	});
+	after(() => rmSync(base, { recursive: true, force: true }));
+
+	it("names each linked directory and nothing in it", () => {
+		const output = run(["list", "--target", project]);
+		assert.doesNotMatch(output, /elsewhere/);
+		for (const dir of DIRS) {
+			assert.ok(
+				output.includes(`.claude/${dir} is a symbolic link`),
+				`${dir}:\n${output}`,
+			);
+		}
+	});
+
+	it("shows a plugin by its directory name when its manifest is a link", () => {
+		const other = join(base, "other");
+		const plugin = join(other, ".claude", "plugins", "mine");
+		mkdirSync(plugin, { recursive: true });
+		const manifest = join(base, "outside", "badi-plugin.json");
+		writeFileSync(manifest, '{"name":"elsewhere","version":"9"}');
+		symlinkSync(manifest, join(plugin, "badi-plugin.json"));
+		const output = run(["list", "--target", other]);
+		assert.match(output, /\+ mine\n/);
+		assert.doesNotMatch(output, /elsewhere/);
+	});
+
+	it("a linked .claude is reported too", () => {
+		const third = join(base, "third");
+		mkdirSync(third);
+		renameSync(join(project, ".claude"), join(base, "moved"));
+		symlinkSync(join(base, "moved"), join(third, ".claude"));
+		const output = run(["list", "--target", third]);
+		assert.match(output, /\.claude is a symbolic link/);
+		assert.doesNotMatch(output, /elsewhere/);
 	});
 });

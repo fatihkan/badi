@@ -28,7 +28,7 @@ Prepare what the recipient needs:
 - Development environment requirements
 - Special configuration or access needs
 - Migrations or scripts that must be run
-- Environment variables
+- Environment variables (names only, never the values)
 - Third-party service access details (excluding secrets)
 
 ### Step 4: Build the Recipient Context

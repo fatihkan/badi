@@ -2,7 +2,11 @@
 //
 // allowed-tools in a skill or command is a grant: Claude Code runs the listed
 // tools without a permission prompt while the skill is active. Shipped prompts
-// may pre-approve reading, never shell, file writes or network access.
+// may pre-approve reading, never shell, file writes or network access. Other
+// front matter keys (hooks, for one) and inline shell run code without any
+// prompt, so only a short list of keys is accepted. The wording tests hold the
+// confirmation and secret-handling rules in place; they read text, they cannot
+// show how a model behaves.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -31,6 +35,42 @@ function markdownFiles(dir) {
 }
 
 const read = (file) => readFileSync(file, "utf-8").replace(/\r\n/g, "\n");
+const rel = (file) => relative(ROOT, file).replaceAll("\\", "/");
+/** Text without line breaks and emphasis, so wrapping does not matter. */
+const flat = (text) => text.replace(/[\s*]+/g, " ");
+
+const SKILL_KEYS = [
+	"name",
+	"description",
+	"license",
+	"compatibility",
+	"allowed-tools",
+	"metadata",
+];
+const COMMAND_KEYS = ["description", "argument-hint", "allowed-tools"];
+
+/** Problems in the front matter of a prompt; anything unreadable is one. */
+function frontMatterProblems(text, allowed) {
+	const lines = text.replace(/^\uFEFF/, "").split("\n");
+	if (!/^---\s*$/.test(lines[0])) return [];
+	const end = lines.findIndex((l, i) => i > 0 && /^---\s*$/.test(l));
+	if (end === -1) return ["front matter is not closed"];
+	const seen = new Set();
+	const problems = [];
+	for (const line of lines.slice(1, end)) {
+		// Indented lines, list items and comments belong to the key above.
+		if (/^(\s|#|- |$)/.test(line)) continue;
+		const key = line.match(/^["']?([\w-]+)["']?\s*:/)?.[1];
+		if (!key) problems.push(`unreadable line: ${line}`);
+		else if (!allowed.includes(key)) problems.push(`key: ${key}`);
+		else if (seen.has(key)) problems.push(`key given twice: ${key}`);
+		seen.add(key);
+	}
+	return problems;
+}
+
+/** Inline shell: !\`command\` or a fence opened with \`\`\`! runs on load. */
+const INLINE_SHELL = /(?:^|[^`])!`[^`]|^\s*(?:`{3,}|~{3,})[ \t]*!/m;
 
 /** The allowed-tools value of a file, or undefined when it grants nothing. */
 function grant(file) {
@@ -74,17 +114,206 @@ describe("shipped prompts: allowed-tools", () => {
 		assert.deepEqual(extra, REVIEWED_SCOPED_GRANTS);
 	});
 
-	it("both command directories hold the same files with the same grants", () => {
-		const [vault, active] = commandDirs.map((dir) =>
-			markdownFiles(dir).map((f) => [relative(dir, f), grant(f) ?? null]),
+	it("both command directories hold the same files with the same content", () => {
+		const [vault, active] = commandDirs.map(
+			(dir) =>
+				new Map(markdownFiles(dir).map((f) => [relative(dir, f), read(f)])),
 		);
-		assert.deepEqual(active, vault);
+		assert.deepEqual([...active.keys()], [...vault.keys()]);
+		const differ = [...vault.keys()].filter(
+			(name) => active.get(name) !== vault.get(name),
+		);
+		assert.deepEqual(differ, []);
 	});
 });
 
+describe("shipped prompts: nothing runs or widens permissions on load", () => {
+	it("front matter holds only reviewed keys", () => {
+		const found = [
+			...skills.map((f) => [f, SKILL_KEYS]),
+			...commands.map((f) => [f, COMMAND_KEYS]),
+		].flatMap(([f, keys]) =>
+			frontMatterProblems(read(f), keys).map((p) => `${rel(f)}: ${p}`),
+		);
+		assert.deepEqual(found, []);
+	});
+
+	it("no skill or command contains inline shell", () => {
+		const found = [...skills, ...commands].filter((f) =>
+			INLINE_SHELL.test(read(f)),
+		);
+		assert.deepEqual(found.map(rel), []);
+	});
+
+	it("the two checks recognize what they look for", () => {
+		const hooks = "---\ndescription: x\nhooks:\n  Stop: []\n---\nbody";
+		assert.deepEqual(frontMatterProblems(hooks, COMMAND_KEYS), ["key: hooks"]);
+		const quoted = '---\n"hooks": {}\n---\n';
+		assert.deepEqual(frontMatterProblems(quoted, SKILL_KEYS), ["key: hooks"]);
+		assert.equal(frontMatterProblems("---\n{hooks: {}}\n---\n", []).length, 1);
+		assert.equal(frontMatterProblems("---\nhooks: {}\n", []).length, 1);
+		assert.deepEqual(frontMatterProblems("text\n---\nhooks:\n---", []), []);
+		for (const text of ["!`id`", "State: !`git status`", "```!\nid\n```"])
+			assert.match(text, INLINE_SHELL);
+		for (const text of ["non-null `!`)", "Stop! Use `x`", "```bash\nid"])
+			assert.doesNotMatch(text, INLINE_SHELL);
+	});
+});
+
+// Steps that leave the machine, cannot be undone or change the user's work.
+const OUTWARD = new RegExp(
+	[
+		"git (?:push|commit -|stash push|reset --hard|filter-repo)",
+		"git tag -?[a-z]",
+		"gh pr (?:create|merge|comment)",
+		"gh release create",
+		"gh api .*--method (?:POST|PUT|PATCH|DELETE)",
+		"(?:npm|pnpm|yarn) publish",
+		"npm audit fix",
+		"badi (?:commit --message|wp update|dev deps --apply-patch)",
+		"badi content template delete",
+		"--method POST",
+		"\\b(?:eas submit|fastlane)\\b",
+		"commit, push",
+		"(?:create|open) the (?:pr|pull request)\\b",
+		"stash uncommitted",
+	].join("|"),
+	"i",
+);
+// "a clear yes in this conversation", "the user said yes in this conversation",
+// "a yes only when the user gives it in this conversation"
+const CONFIRMATION = /\byes\b[^.#]{0,60} in this conversation\b/i;
+
+describe("shipped prompts: outward steps come with a question", () => {
+	const agents = markdownFiles(join(CLAUDE, "agents"));
+
+	it("every command or agent with an outward step has the rule", () => {
+		const hits = [...commands, ...agents].filter((f) => OUTWARD.test(read(f)));
+		assert.ok(hits.length >= 20, `${hits.length} files`);
+		const missing = hits.filter((f) => !CONFIRMATION.test(flat(read(f))));
+		assert.deepEqual(missing.map(rel), []);
+	});
+
+	for (const name of [
+		"hotfix",
+		"deps-update",
+		"ship",
+		"plugin",
+		"changelog-gen",
+		"release",
+		"team",
+		"deploy",
+		"review",
+		"secret-scan",
+		"wp",
+		"mobile",
+		"api-test",
+		"conv-commit",
+		"ai-review",
+		"content-template",
+		"schedule",
+		"refactor",
+		"unstick",
+		"tasks",
+		"playbook",
+	]) {
+		it(`/${name} waits for a yes in this conversation`, () => {
+			for (const dir of commandDirs)
+				assert.match(flat(read(join(dir, `${name}.md`))), CONFIRMATION);
+		});
+	}
+});
+
 describe("shipped prompts: procedures that need a yes", () => {
+	/** Asserts that the texts appear in this order. */
+	function inOrder(text, ...parts) {
+		let at = -1;
+		for (const part of parts) {
+			const next = text.indexOf(part, at + 1);
+			assert.ok(next > at, `missing or out of order: ${part}`);
+			at = next;
+		}
+	}
+	const GRANTED =
+		'"Authorization: granted by the user at the ship gate — branch, commit, push, and open the PR."';
+	const NOT_GRANTED =
+		'"Authorization: NOT granted — output the exact commands only; do not run git or gh to branch, commit, push, or open a PR."';
+
+	it("release-manager acts only on an authorization line from the user", () => {
+		const text = read(join(CLAUDE, "agents", "release-manager.md"));
+		assert.match(text, /the user said yes in this conversation/);
+		assert.ok(text.includes(GRANTED));
+		assert.match(text, /or no such line → output the exact commands only/);
+		assert.doesNotMatch(text, /workflow[^.\n]{0,20}authorizes/);
+	});
+
 	for (const dir of commandDirs) {
 		const name = relative(CLAUDE, dir);
+
+		it(`${name}/hotfix.md asks before a stash, a commit and a pull request`, () => {
+			const text = flat(read(join(dir, "hotfix.md")));
+			inOrder(
+				text,
+				"Stash only after a clear yes in this conversation",
+				"### 1b",
+				"each need their own explicit yes in this conversation",
+				"No answer means no",
+				"### 6a: Commit",
+				"and ask",
+				"### 6c: Push the Branch",
+				"and ask",
+			);
+			assert.doesNotMatch(text, /Stash uncommitted changes if any/);
+			assert.match(text, /never force a push/);
+		});
+
+		it(`${name}/deps-update.md reports by default`, () => {
+			const text = read(join(dir, "deps-update.md"));
+			inOrder(
+				flat(text),
+				"scans, reports and stops",
+				"Applying updates",
+				"A forced fix",
+				"Committing",
+				"### Step 1: Scan",
+				"stop here",
+				"### Step 3: Apply Patches (only after a yes)",
+				"--apply-patch",
+				"ask before committing",
+				"git commit",
+			);
+			assert.doesNotMatch(text, /auto-appl/i);
+			// The forced fix is described, never part of a block to copy.
+			for (const [block] of text.matchAll(/```bash\n[\s\S]*?```/g))
+				assert.doesNotMatch(block, /--force/);
+		});
+
+		it(`${name}/ship.md asks before it delegates, in the words of /team`, () => {
+			const ship = read(join(dir, "ship.md"));
+			const team = read(join(dir, "team.md"));
+			inOrder(
+				ship,
+				"### Step 2: Authorization",
+				"the user said yes in this conversation",
+				"### Step 3: Delegate to Release Manager",
+				GRANTED,
+				NOT_GRANTED,
+				"### Step 4: Honor the Gate",
+			);
+			for (const line of [GRANTED, NOT_GRANTED]) assert.ok(team.includes(line));
+			assert.match(team, /the user said yes in this conversation/);
+			assert.doesNotMatch(ship, /workflow authorizes/);
+		});
+
+		it(`${name}/review.md asks before it posts`, () => {
+			inOrder(
+				read(join(dir, "review.md")),
+				"**Ask before posting:**",
+				"clear yes in this conversation",
+				'gh api "repos/',
+				"gh pr comment <num> --body-file",
+			);
+		});
 
 		it(`${name}/plugin.md installs through the CLI and leaves hooks to the user`, () => {
 			const text = read(join(dir, "plugin.md"));
@@ -122,6 +351,71 @@ describe("shipped prompts: procedures that need a yes", () => {
 });
 
 describe("shipped prompts: secrets in scan reports", () => {
+	const VALUE_RULE = /kind of secret, file and line only, never the value/;
+
+	for (const name of [
+		"security-scan",
+		"secret-scan",
+		"audit",
+		"review",
+		"ship",
+		"deploy",
+		"health",
+		"conv-commit",
+		"ai-review",
+	]) {
+		it(`/${name} reports the place, never the value`, () => {
+			for (const dir of commandDirs)
+				assert.match(flat(read(join(dir, `${name}.md`))), VALUE_RULE);
+		});
+	}
+
+	for (const name of [
+		"security-scanner",
+		"auditor",
+		"release-manager",
+		"debt-collector",
+		"pr-ghostwriter",
+	]) {
+		it(`agent ${name} reports the place, never the value`, () => {
+			assert.match(
+				flat(read(join(CLAUDE, "agents", `${name}.md`))),
+				VALUE_RULE,
+			);
+		});
+	}
+
+	it("the rule covers log files, comments and summaries", () => {
+		for (const dir of commandDirs) {
+			for (const name of ["security-scan", "secret-scan"])
+				assert.match(
+					flat(read(join(dir, `${name}.md`))),
+					/log files, notes, commit messages and pull request comments/,
+				);
+			assert.match(flat(read(join(dir, "audit.md"))), /and log files/);
+			assert.match(
+				flat(read(join(dir, "review.md"))),
+				/the inline comments, the summary comment, notes and log files/,
+			);
+		}
+		assert.match(
+			flat(read(join(CLAUDE, "agents", "security-scanner.md"))),
+			/the log file and knowledge-base nominations/,
+		);
+	});
+
+	it("commands that handle credentials name them, never print them", () => {
+		for (const dir of commandDirs) {
+			const text = (name) => flat(read(join(dir, `${name}.md`)));
+			assert.match(text("env-check"), /names only, never the value/);
+			assert.match(text("handoff"), /names only, never the values/);
+			assert.match(text("api-test"), /Never write the value of a token/);
+			assert.match(text("wp"), /never repeat it in output/);
+			assert.match(text("mobile"), /Never print signing keys/);
+			assert.match(text("hotfix"), /Never copy such a value into a commit/);
+		}
+	});
+
 	for (const skill of [
 		"",
 		"sc-orchestrator",

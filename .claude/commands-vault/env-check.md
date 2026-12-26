@@ -3,6 +3,11 @@
 # Required Tools
 - Bash (badi dev env-check)
 
+# Secret Handling
+Report variable **names only, never the value**. Do not open or print `.env` yourself; the CLI
+output is enough. The user fills in missing values, not you, and a real value never goes into
+`.env.example`, a report or a commit.
+
 # Procedure
 
 ### Step 1: Check
@@ -20,7 +25,7 @@ Reference file detection: `.env.example`, `.env.template`, `.env.sample`
 
 **Extra (WARNING):**
 - In .env, not in .env.example
-- Documentation gap — add to .env.example
+- Documentation gap — add the name to .env.example, with a placeholder value
 
 **Empty value (WARNING):**
 - The `KEY=` or `KEY=""` form

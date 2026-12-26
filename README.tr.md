@@ -263,7 +263,8 @@ badi mobile assets icon ./logo-1024.png              # 40+ boyut rehberi
 badi taste                          # 9 tasarim varyantini listele
 badi taste show default             # Bir varyantin tam SKILL.md'sini yazdir
 badi taste prompt brutalist         # Ornek tetikleme prompt'u
-badi taste status                   # Kurulum durumu (9/9 varyant)
+badi taste status                   # badi paketindeki varyantlar; bu projede etkin mi?
+badi skills add frontend-taste      # Bu projede etkinlestir
 ```
 
 Claude Code'un jenerik "AI gibi goruken" UI uretmesini engelleyen 9 adet varyant:
@@ -467,7 +468,7 @@ badi skills add security-check pentest-threat-model
 
 ```bash
 badi init [--target DIR] [--force] [--dry-run] [--harness ID]  # Proje yapilandir (v1.12+: harness menusu)
-badi update [--target DIR] [--force] [--harness ID]            # Yeni dosyalari ekler, hook script'lerini gunceller
+badi update [--target DIR] [--force] [--harness ID]            # Yeni dosyalari ekler, hook script'lerini ve eski hook kayitlarini gunceller
 badi doctor [--target DIR] [--harness ID]                      # Kurulum dogrula (kurulu harness'lari otomatik bulur)
 badi list [--agents|--commands|--hooks|--skills]     # Bilesen listele
 badi plugin [install|remove|list]                    # Plugin yonet
@@ -554,18 +555,28 @@ badi completion fish > ~/.config/fish/completions/badi.fish
 
 ### `bash: .claude/hooks/guard-bash.sh: No such file or directory`
 
-`.claude/settings.json`'da hook tanimli ama dosya eksik. Cozum:
+`.claude/settings.json` eski bir badi ile yazilmis ve hala `.sh` hook'larini cagiriyor; bunlar artik Node script'i (`.mjs`). Cozum:
 
 ```bash
-badi update          # Eksik dosyalari ekler, hook script'lerini gunceller, gerisini korur (onerilen)
-badi doctor          # 14 hook mevcut mu ve kurulu badi ile ayni mi dogrulayin
+badi update          # Hook script'lerini ve kayitlarini onarir (onerilen)
+badi doctor          # 14 hook mevcut, guncel ve kayitli mi dogrulayin
 ```
+
+`badi update` eksik dosyalari ekler, hook script'lerini gunceller ve eski bir badi'nin `.claude/settings.json`'a yazdigi hook komutlarini, `SessionStart` matcher'larini ve timeout'lari yeniden yazar. Onceki kopyalari `.claude/backups/hooks-before-update-<tarih>-<saat>/` altina kaydeder ve her degisikligi listeler. Kurulu skill'lerin `allowed-tools` satirini da, eski bir badi'nin gonderdigiyle birebir ayniysa daraltir. Diger dosyalar oldugu gibi kalir. Sonrasinda yeni bir Claude Code oturumu acin.
+
+`badi doctor`, bir ayar dosyasi hala eski bir `.sh` hook'unu cagiriyorsa basarisiz olur; goreli hook komutlari, hic eslesmeyen `SessionStart` matcher'lari, eski timeout'lar, Bash araci icin kaydedilmemis guard'lar, `disableAllHooks` ve okumadan fazlasini on onaylayan etkin skill'ler icin uyarir. `settings.local.json` girdileri ve badi'nin yazmadigi komutlar elle duzeltilir.
 
 Hala sorun varsa:
 ```bash
+badi update --force  # Komutlari, ajanlari, skills-vault'u, CLAUDE.md ve settings.json'i da yeniden yazar
 badi init --force    # Zorla yeniden kurar (ozel degisiklikler kaybolur)
-chmod +x .claude/hooks/*.sh  # Executable izin yoksa
 ```
+
+`update --force` once `settings.json`, `CLAUDE.md` ve degisen hook script'lerini yedek dizinine kaydeder; komut ve ajan gibi diger dosyalardaki degisiklikler kaydedilmez. `memory.md`, `knowledge-base.md`, `workspace/` ve `plugins/` korunur.
+
+### `... is a symbolic link; badi does not follow links inside a project`
+
+badi bir projedeki symlink uzerinden yazmaz, silmez ve kopyalamaz; link proje icinde kalsa da. Belirtilen yere gercek bir dizin ya da dosya koyup komutu yeniden calistirin.
 
 ### `badi: command not found`
 
@@ -576,9 +587,8 @@ npx @fatihkan/badi doctor         # Kurulumsuz kullanim
 ```
 
 ### Hook izin hatasi
-```bash
-chmod +x .claude/hooks/*.sh
-```
+
+Hook'lar `node <dosya>` olarak calisir, executable izni gerekmez. Bir `.sh` dosyasindaki izin hatasi, eski bir kaydin hala durdugunu gosterir; `badi update` calistirin.
 
 ### Node surumu hatasi
 Badi >= Node 20.11 gerektirir:
@@ -595,7 +605,7 @@ mv .claude/settings.json .claude/settings.json.bak
 
 ```bash
 npm install
-npm test           # 1939 test, 316 suite
+npm test           # 2517 test, 392 suite
 npm run lint       # Biome ile kod kalitesi
 npm run format     # Biome ile formatlama
 ```
@@ -604,7 +614,7 @@ npm run format     # Biome ile formatlama
 
 | Surum | Icerik |
 |-------|--------|
-| **v1.39.0** | **Hook, watcher, plan ve audit tarafinda guvenlik sertlestirmesi.** `guard-bash` ve `branch-guard` artik komutu bir shell gibi de okur; ayni yikici komutun baska yazimlari da reddedilir ve bir push yalnizca acik branch'e gore degil, hedefine gore degerlendirilir. Bagimlilik audit'i proje disinda izole bir kopyada calisir; calismamis bir audit artik temiz gorunmez. Plan onayi kullanicinin config dizinine yazilir ve planin icerigine baglanir; kurulu watcher'lar incelenen icerige sabitlenir. `badi update` hook script'lerini guncel tutar. **Yukseltmeden sonra, var olan her projede bir kez:** `badi update` calistirin, planlari yeniden onaylayin, watcher'lari yeniden kurun. v1.28-v1.38 ve tum davranis degisiklikleri icin: [CHANGELOG.tr.md](CHANGELOG.tr.md). 1335 → 1939 test. |
+| **v1.39.0** | **Hook, watcher, plan ve audit tarafinda guvenlik sertlestirmesi.** `guard-bash` ve `branch-guard` artik komutu bir shell gibi de okur; ayni yikici komutun baska yazimlari da reddedilir ve bir push yalnizca acik branch'e gore degil, hedefine gore degerlendirilir. Bagimlilik audit'i proje disinda izole bir kopyada calisir; calismamis bir audit artik temiz gorunmez. Plan onayi kullanicinin config dizinine yazilir ve planin icerigine baglanir; kurulu watcher'lar incelenen icerige sabitlenir. `badi update` hook script'lerini guncel tutar ve `settings.json`'daki eski hook kayitlarini onarir; badi bir projedeki symlink'ler uzerinden yazmaz; skill'ler salt okunur on onayla gelir. **Yukseltmeden sonra, var olan her projede bir kez:** `badi update` calistirin, planlari yeniden onaylayin, watcher'lari yeniden kurun. v1.28-v1.38 ve tum davranis degisiklikleri icin: [CHANGELOG.tr.md](CHANGELOG.tr.md). 1335 → 2517 test. |
 | **v1.27.0** | **`expo-*` skill ailesi (12 kategori, advisory) + hook defensive fail-safe (#162).** Expo + React Native mobil gelistirme yasam dongusu: `expo-orchestrator` + `expo-router` + EAS uclu (build/submit/update) + `expo-config-plugin` + `expo-prebuild` + `expo-modules` + `expo-dev-client` + `expo-notifications` + `expo-app-config` + `expo-troubleshooting`. Her skill advisory only — Badi yapilandirma, komut sirasi ve trade-off rehberlik eder; gercek build/submit/update kullanici tarafindan calistirilir. Stack-map: 6 yeni detection entry (`eas.json`, `expo-router`, `expo-modules`, `expo-notifications`, `expo-dev-client`, `expo-config-plugin`); mevcut `expo` entry genisledi. 13 hook'a defensive `uncaughtException`/`unhandledRejection` handler eklendi (exit 0; `BADI_HOOK_DEBUG=1` opt-in stderr). 805 → 868 test (+53 hook fail-safe). |
 | **v1.26.0** | **Profil bazli komut yonetimi + prompt-aware komut routing.** Yeni `.claude/commands-vault/` canonical store (77 komut); `badi commands migrate / profile <core\|dev\|content\|all> / restore` aktif komutlari profile gore filtreler (core 21 / dev 39 / content 17 / pentest 0). Top 10 sisman komut slim'lendi (~%24 token / %45 satir azalisi, bilgi kaybi yok). Yeni `badi commands route "<prompt>"` + `--inject` flag; `skill-router.mjs` hook hem skills hem commands router'i cagiriyor. 774 → 805 test. |
 | **v1.25.0** | **pentest-* skill ailesi (25 kategori, advisory/defensive).** Yetkili penetration-testing engagement disiplini vault'a eklendi: orchestrator + engagement + recon + web + api + bizlogic + bugbounty + ad + cloud + mobile + wireless + cicd + social + llm + privesc + credentials + threat-model + detection + forensics + malware + stig + report + ctf + exploit-chain + opsec-evidence. Live exploit / payload / C2 acikca disarida — metodoloji, output analiz, detection rule, raporlama. 0xSteph/pentest-ai-agents (MIT) engagement disiplini esin kaynagi (scope-guard, OPSEC QUIET/MODERATE/LOUD, hard refusal). 768 → 774 test. |

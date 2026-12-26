@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 
 const BIN = join(import.meta.dirname, "..", "bin", "badi.js");
 const run = (...args) =>
@@ -71,8 +77,13 @@ describe("badi publish", () => {
 });
 
 describe("badi publish --skill-bundle", () => {
+	const dirs = [];
+	after(() => {
+		for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+	});
 	function setupTmpProject() {
 		const dir = mkdtempSync(join(tmpdir(), "badi-publish-skill-"));
+		dirs.push(dir);
 		const skillsDir = join(dir, ".claude", "skills", "frontend-taste");
 		mkdirSync(skillsDir, { recursive: true });
 		writeFileSync(

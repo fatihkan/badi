@@ -24,6 +24,15 @@ badi init --harness gemini     # Gemini CLI only
 badi init --harness all        # All three
 ```
 
+To update an existing project after upgrading badi:
+
+```bash
+badi update    # new files, current hook scripts, old hook registrations repaired
+badi doctor    # verify
+```
+
+`init` and `update` stop when `.claude` or a directory they copy into is a symbolic link, also when it stays inside the project. Put a real directory there and run the command again.
+
 ## Claude Code plugin path (no Node.js)
 
 ```bash

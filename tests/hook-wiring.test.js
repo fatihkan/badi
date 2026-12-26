@@ -28,6 +28,7 @@ import {
 	HOOK_REWRITES,
 	hookCommand,
 	hookTimeout,
+	isUnanchored,
 	missingGuards,
 	rewriteSettingsText,
 	surveyHooks,
@@ -36,6 +37,7 @@ import agents from "../lib/harnesses/agents.js";
 import claude from "../lib/harnesses/claude.js";
 import cursor from "../lib/harnesses/cursor.js";
 import gemini from "../lib/harnesses/gemini.js";
+import { HARNESSES } from "../lib/harnesses/index.js";
 import qwen, { translateSettings } from "../lib/harnesses/qwen.js";
 import windsurf from "../lib/harnesses/windsurf.js";
 
@@ -102,7 +104,8 @@ function installed(settings) {
 function snapshot(root) {
 	const out = {};
 	for (const e of readdirSync(root, { withFileTypes: true, recursive: true })) {
-		const path = join(e.parentPath, e.name);
+		// parentPath is missing on Node 20.11.
+		const path = join(e.parentPath ?? e.path, e.name);
 		out[relative(root, path)] = e.isFile()
 			? readFileSync(path, "base64")
 			: e.isDirectory()
@@ -853,6 +856,238 @@ describe("badi update --force", () => {
 			"# mine\n",
 		);
 	});
+
+	it("qwen: saves only what differs from what it writes", () => {
+		const s = sandbox();
+		qwen.install({ target: s.project, src: SRC });
+		for (const dryRun of [true, false, false]) {
+			const r = qwen.update({
+				target: s.project,
+				src: SRC,
+				force: true,
+				dryRun,
+			});
+			assert.deepEqual(r.saved, []);
+			assert.equal(r.backupDir, null);
+		}
+		assert.deepEqual(hookBackups(s), []);
+	});
+});
+
+describe("which harness a project is taken for", () => {
+	const ids = (s) =>
+		HARNESSES.filter((h) => h.detect(s.project)).map((h) => h.id);
+	const place = (...harnesses) => {
+		const s = sandbox();
+		for (const h of harnesses) h.install({ target: s.project, src: SRC });
+		return s;
+	};
+
+	it("only Qwen Code: plain doctor and update leave Claude Code out", () => {
+		const s = place(qwen);
+		assert.deepEqual(ids(s), ["qwen"]);
+		const r = badi(s, "doctor");
+		assert.equal(r.status, 0, r.out);
+		assert.match(r.out, /0 failed/);
+		assert.equal(badi(s, "update").status, 0);
+		assert.equal(existsSync(join(s.project, "CLAUDE.md")), false);
+		// Asked for by name, it is judged as before.
+		assert.equal(doctor(s).status, 1);
+	});
+
+	it("Claude Code, and both: as before, with a missing CLAUDE.md too", () => {
+		assert.deepEqual(ids(place(claude)), ["claude"]);
+		const s = place(claude, qwen);
+		assert.deepEqual(ids(s), ["claude", "qwen"]);
+		assert.equal(badi(s, "doctor").status, 0);
+		rmSync(join(s.project, "CLAUDE.md"));
+		assert.deepEqual(ids(s), ["claude", "qwen"]);
+		const r = badi(s, "doctor");
+		assert.equal(r.status, 1);
+		assert.match(r.out, /XX {2}CLAUDE\.md exists/);
+	});
+
+	it(
+		"a dangling .claude link is refused as a link, not as absent",
+		LINKS,
+		() => {
+			const s = sandbox();
+			symlinkSync(join(s.outside, "gone"), join(s.project, ".claude"));
+			const r = badi(s, "update");
+			assert.equal(r.status, 1);
+			assert.match(r.out, /\.claude is a symbolic link/);
+			assert.doesNotMatch(r.out, /No harness installation detected/);
+			assert.deepEqual(readdirSync(s.outside), []);
+		},
+	);
+});
+
+describe("a guard entry that cannot stop a command", () => {
+	const withFields = (fields) => ({
+		hooks: {
+			PreToolUse: [
+				{
+					matcher: "Bash",
+					hooks: ["guard-bash", "branch-guard"].map((name) => ({
+						...now(name, 30),
+						...fields,
+					})),
+				},
+			],
+		},
+	});
+	for (const [fields, why] of [
+		[{ async: true }, /"async" lets the command start/],
+		[{ asyncRewake: true }, /"asyncRewake" lets the command start/],
+		[{ if: "Bash(npm *)" }, /"if" field limits it/],
+		[{ timeout: 0.001 }, /timeout is below 1 second/],
+	]) {
+		it(`${JSON.stringify(fields)}: doctor and update say where and why, the file stays`, () => {
+			const text = JSON.stringify(withFields(fields));
+			const s = installed(text);
+			for (const run of [doctor, update]) {
+				const r = run(s);
+				assert.equal(r.status, 0, r.out);
+				for (const [i, name] of ["guard-bash", "branch-guard"].entries()) {
+					const line = r.out
+						.split("\n")
+						.find((l) => l.includes(`hooks.PreToolUse[0].hooks[${i}]`));
+					assert.ok(line?.includes(`registers ${name}, but`), r.out);
+					assert.match(line, why);
+				}
+				assert.match(r.out, /badi update does not change such an entry/);
+				assert.doesNotMatch(r.out, /is healthy|no settings file .* registers/);
+			}
+			assert.equal(readFileSync(s.settings, "utf-8"), text);
+		});
+	}
+
+	it("is not counted as registered; the same fields switched off are fine", () => {
+		assert.equal(missingGuards([withFields({ async: true })]).length, 2);
+		assert.deepEqual(missingGuards([withFields({ async: false })]), []);
+		assert.deepEqual(missingGuards([withFields({ timeout: 1 })]), []);
+		assert.deepEqual(
+			missingGuards([withFields({ async: true }), withFields({})]),
+			[],
+		);
+	});
+
+	it("is found after an old entry was migrated, which keeps the field", () => {
+		const s = installed(
+			JSON.stringify(bash({ ...sh("guard-bash"), async: true })),
+		);
+		const r = update(s);
+		assert.match(r.out, /registers guard-bash, but .*"async"/);
+		assert.match(r.out, /no settings file .* registers branch-guard/);
+	});
+
+	it("a long list is shortened", () => {
+		const many = Array.from({ length: 40 }, () => ({
+			...now("guard-bash"),
+			async: true,
+		}));
+		const s = installed(JSON.stringify(bash(...many)));
+		assert.match(update(s).out, /and 30 more like these/);
+	});
+
+	it("qwen: doctor and update report it as well", () => {
+		const s = sandbox();
+		qwen.install({ target: s.project, src: SRC });
+		const file = join(s.project, ".qwen", "settings.json");
+		const settings = JSON.parse(readFileSync(file, "utf-8"));
+		settings.hooks.PreToolUse[0].hooks[0].async = true;
+		writeFileSync(file, JSON.stringify(settings));
+		for (const command of ["doctor", "update"]) {
+			const r = badi(s, command, "--harness", "qwen");
+			assert.match(
+				r.out,
+				/\.qwen\/settings\.json: .* registers guard-bash, but/,
+			);
+		}
+	});
+});
+
+describe("old entries in settings.local.json", () => {
+	it("update names them, leaves the file and ends incomplete", () => {
+		for (const main of [undefined, '{"permissions":{}}']) {
+			const s = installed(main);
+			const local = join(s.project, ".claude", "settings.local.json");
+			writeFileSync(local, LEGACY);
+			for (const args of [["--dry-run"], ["--force", "--dry-run"], []]) {
+				const r = update(s, ...args);
+				assert.equal(r.status, 1, r.out);
+				for (const h of surveyHooks(JSON.parse(LEGACY))) {
+					assert.ok(
+						r.out.includes(
+							`.claude/settings.local.json: ${h.where} still runs an old .sh hook of badi (${h.name}); badi update does not rewrite that file`,
+						),
+						r.out,
+					);
+				}
+				assert.match(
+					r.out,
+					/Update incomplete: \.claude\/settings\.local\.json: /,
+				);
+				assert.doesNotMatch(r.out, /Update complete!/);
+			}
+			assert.equal(readFileSync(local, "utf-8"), LEGACY);
+		}
+	});
+
+	it("relative entries there are a warning only", () => {
+		const s = installed();
+		writeFileSync(
+			join(s.project, ".claude", "settings.local.json"),
+			JSON.stringify(bash(rel("guard-bash"))),
+		);
+		const r = update(s);
+		assert.equal(r.status, 0, r.out);
+		assert.match(
+			r.out,
+			/settings\.local\.json: hooks\.PreToolUse\[0\]\.hooks\[0\] runs a badi hook by a relative path/,
+		);
+	});
+});
+
+describe("badi update when hooks cannot run afterwards", () => {
+	it("disableAllHooks: says so and does not announce session hooks", () => {
+		const old = JSON.parse(LEGACY);
+		const s = installed(JSON.stringify({ ...old, disableAllHooks: true }));
+		const r = update(s);
+		assert.equal(r.status, 0, r.out);
+		assert.match(r.out, /SessionStart: matcher: new -> startup\|clear/);
+		assert.match(r.out, /settings\.json sets disableAllHooks: no hook runs/);
+		assert.doesNotMatch(r.out, /will run from now on/);
+	});
+
+	it("no guard registered: prints what doctor prints", () => {
+		const s = installed('{"permissions":{}}');
+		const lines = claude
+			.doctor({ target: s.project, src: SRC })
+			.checks.find((c) => /registered for the Bash/.test(c.label)).detail;
+		const r = update(s);
+		assert.equal(r.status, 0, r.out);
+		for (const line of lines) assert.ok(r.out.includes(line), line);
+	});
+
+	it("a healthy project gets no such block", () => {
+		for (const args of [[], ["--dry-run"], ["--force", "--dry-run"]]) {
+			const r = update(installed(), ...args);
+			assert.equal(r.status, 0, r.out);
+			assert.doesNotMatch(r.out, /do not protect this project/);
+		}
+	});
+
+	it("--force --dry-run and a missing settings.json are judged by what will be there", () => {
+		const s = installed('{"hooks":{}}');
+		const forced = update(s, "--force", "--dry-run");
+		assert.doesNotMatch(forced.out, /do not protect this project/);
+		rmSync(s.settings);
+		const r = update(s, "--dry-run");
+		assert.equal(r.status, 0, r.out);
+		assert.doesNotMatch(r.out, /do not protect this project/);
+		assert.equal(existsSync(s.settings), false);
+	});
 });
 
 describe("badi doctor", () => {
@@ -983,6 +1218,143 @@ describe("badi doctor", () => {
 		for (const m of ["bash", "BashOutput", "Edit", "(", "^Edit$", 5]) {
 			assert.equal(covers(m), false, String(m));
 		}
+	});
+
+	it("a duplicate key: names it, and does not say that update fixes the file", () => {
+		const twice = `{\n"env":{},\n"e\\u006ev":{},${LEGACY.trim().slice(1)}`;
+		const s = installed(twice);
+		const r = doctor(s);
+		assert.equal(r.status, 1);
+		assert.match(
+			r.out,
+			/fix: edit \.claude\/settings\.json by hand: it holds the same key twice in one object \("env", the second time in line 3\)/,
+		);
+		assert.doesNotMatch(r.out, /fix: badi update|badi update {5}/);
+		assert.match(r.out, /Edit by hand what the fix lines above name/);
+		assert.match(update(s).out, /same key twice .*"env"/);
+
+		// The key is text of the project.
+		const nasty = `{"\\u001b]0;x":1,"\\u001b]0;x":2,${LEGACY.trim().slice(1)}`;
+		writeFileSync(s.settings, nasty);
+		for (const run of [doctor, update]) {
+			assert.ok(!run(s).out.includes("\u001b"));
+		}
+	});
+
+	it("a dead matcher in front of a user's hook: by hand, and update warns", () => {
+		const settings = structuredClone(SHIPPED);
+		settings.hooks.SessionStart[0].matcher = "new";
+		settings.hooks.SessionStart[0].hooks.push(command("echo mine"));
+		const s = installed(JSON.stringify(settings));
+		const advice = () => check(s, "SessionStart matchers").detail.join("\n");
+		assert.match(
+			advice(),
+			/fix: change the matcher by hand at \.claude\/settings\.json: hooks\.SessionStart\[0\]:/,
+		);
+		assert.doesNotMatch(advice(), /fix: badi update/);
+		const r = update(s);
+		assert.equal(r.status, 0, r.out);
+		assert.match(
+			r.out,
+			/hooks\.SessionStart\[0\] has the matcher "new", which never matches; it was left/,
+		);
+		// Both kinds at once get both lines.
+		settings.hooks.SessionStart[1].matcher = "resumed";
+		writeFileSync(s.settings, JSON.stringify(settings));
+		assert.match(advice(), /fix: badi update/);
+		assert.match(advice(), /by hand at [^,]*SessionStart\[0\]:/);
+	});
+
+	it("the project's own absolute path is registered and anchored", () => {
+		const s = installed();
+		const dir = join(s.project, ".claude", "hooks");
+		const at = (root, name) => `"${join(root, `${name}.mjs`)}"`;
+		const guards = (root) =>
+			JSON.stringify(
+				bash(command(`node ${at(root, "guard-bash")}`), {
+					type: "command",
+					command: "node",
+					args: [join(root, "branch-guard.mjs")],
+				}),
+			);
+		writeFileSync(s.settings, guards(dir));
+		assert.equal(check(s, "anchored").status, "pass");
+		assert.equal(check(s, "registered for the Bash tool").status, "pass");
+		assert.doesNotMatch(update(s).out, /do not protect|relative path/);
+
+		// Another project's scripts are anchored, but not this project's guards.
+		writeFileSync(s.settings, guards(join(s.outside, ".claude", "hooks")));
+		assert.equal(check(s, "anchored").status, "pass");
+		assert.equal(check(s, "registered for the Bash tool").status, "warn");
+	});
+
+	it("tells an absolute path from a relative one", () => {
+		const unanchored = (cmd) => isUnanchored(command(cmd));
+		for (const path of [
+			"/a/.claude/hooks/x.mjs",
+			'"/a b/.claude/hooks/x.mjs"',
+			"'/a b/.claude/hooks/x.mjs'",
+			"/a\\ b/.claude/hooks/x.mjs",
+			'"C:\\a\\.claude\\hooks\\x.mjs"',
+			"~/.claude/hooks/x.mjs",
+			'"$CLAUDE_PROJECT_DIR"/.claude/hooks/x.mjs',
+		]) {
+			assert.equal(unanchored(`node ${path}`), false, path);
+		}
+		for (const path of [
+			".claude/hooks/x.mjs",
+			"./.claude/hooks/x.mjs",
+			"a/.claude/hooks/x.mjs",
+			'"../a b/.claude/hooks/x.mjs"',
+			"/a/run.mjs .claude/hooks/x.mjs",
+		]) {
+			assert.equal(unanchored(`node ${path}`), true, path);
+		}
+	});
+
+	it("a single-quoted variable is no registration: the shell keeps it", () => {
+		const hook = (name) =>
+			command(`node '$CLAUDE_PROJECT_DIR/.claude/hooks/${name}.mjs'`);
+		assert.equal(
+			missingGuards([bash(hook("guard-bash"), hook("branch-guard"))]).length,
+			2,
+		);
+	});
+
+	it("warns about every timeout of 1000 or more; update keeps the unknown ones", () => {
+		const settings = structuredClone(SHIPPED);
+		const [guard, branch] = settings.hooks.PreToolUse[0].hooks;
+		guard.timeout = 8000;
+		branch.timeout = 1000;
+		settings.hooks.PreToolUse[0].hooks.push(command("echo mine", 60000));
+		const text = JSON.stringify(settings);
+		const s = installed(text);
+		const lines = () => check(s, "timeouts are in seconds").detail;
+		assert.equal(lines().length, 3);
+		assert.match(lines()[0], /\(guard-bash\) has a timeout of 8000/);
+		assert.match(lines()[1], /\(branch-guard\) has a timeout of 1000/);
+		assert.match(
+			lines()[2],
+			/fix: change the timeout by hand.*guard-bash with 30/,
+		);
+		assert.equal(update(s).status, 0);
+		assert.equal(readFileSync(s.settings, "utf-8"), text);
+
+		guard.timeout = 5000;
+		branch.timeout = 999;
+		writeFileSync(s.settings, JSON.stringify(settings));
+		assert.deepEqual(lines().length, 2);
+		assert.match(lines()[1], /fix: badi update/);
+	});
+
+	it("does not list what a linked skills-vault points to", LINKS, () => {
+		const s = installed();
+		const vault = join(s.project, ".claude", "skills-vault");
+		rmSync(vault, { recursive: true });
+		symlinkSync(s.outside, vault);
+		const c = check(s, "Skill vault exists");
+		assert.equal(c.status, "warn");
+		assert.match(c.detail[0], /skills-vault is a symbolic link/);
 	});
 
 	it("warns when hooks are switched off", () => {

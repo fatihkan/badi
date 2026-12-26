@@ -29,7 +29,8 @@ Wrap-around supported: sat-sun, fri-mon.
 
 ### Step 3: Shell Integration (first setup)
 
-Add to `~/.zshrc` or `~/.bashrc`:
+Show this line for the user to add to `~/.zshrc` or `~/.bashrc`. Edit that file yourself only
+after a clear yes in this conversation:
 ```bash
 command -v badi &>/dev/null && badi schedule check 2>/dev/null
 ```

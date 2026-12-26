@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	appendFileSync,
@@ -11,6 +11,7 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -158,17 +159,6 @@ function recordsDir(xdg) {
 
 function records(xdg) {
 	return existsSync(recordsDir(xdg)) ? readdirSync(recordsDir(xdg)) : [];
-}
-
-// The files of a flat directory with what they hold, to show that a command
-// created, changed and removed nothing there.
-function filesIn(dir) {
-	if (!existsSync(dir)) return {};
-	return Object.fromEntries(
-		readdirSync(dir)
-			.sort()
-			.map((name) => [name, readFileSync(join(dir, name), "utf-8")]),
-	);
 }
 
 // A project of its own with its own config directory, so no test depends on
@@ -510,7 +500,7 @@ syncBuiltinESMExports();
 				.map((name) => name.trim())
 				.filter(Boolean),
 		);
-		assert.deepEqual(fromFs.sort(), ["existsSync", "lstatSync", "readdirSync"]);
+		assert.deepEqual(fromFs.sort(), ["lstatSync", "readdirSync"]);
 		assert.match(src, /readApprovedPlan\(/);
 	});
 });
@@ -520,30 +510,27 @@ syncBuiltinESMExports();
 describe("badi plan: symlinks shipped by the repository", () => {
 	const skip = !POSIX && "needs symlinks";
 
-	it("a plan path through a link with '<link>/..' in its target: a change to the shown file withdraws the approval", {
+	it("a plan path through a link with '<link>/..' in its target is neither approved nor injected", {
 		skip,
 	}, () => {
 		// The kernel follows .claude/L before applying "..", so the plans
 		// directory is fake/decoy/plans. Resolving the link target as text
-		// gives decoy/plans instead, a file that never changes.
+		// gives decoy/plans instead.
 		const p = project({ bare: true });
 		put(join(p.root, "fake", "a", "b", ".keep"), "");
 		put(join(p.root, "decoy", "plans", "ok.md"), "# ok\nDECOY-TEXT\n");
 		const shown = join(p.root, "fake", "decoy", "plans", "ok.md");
 		put(shown, "# ok\nSHOWN-TEXT\n");
+		put(join(dirname(shown), "ok.approved"), "now\n");
 		symlinkSync("../fake/a/b", join(p.root, ".claude", "L"));
 		symlinkSync("L/../../decoy/plans", p.plans);
 
-		assert.match(p.cli("plan", "show", "ok").stdout, /SHOWN-TEXT/);
-		assert.equal(p.cli("plan", "approve", "ok").code, 0);
-		assert.match(p.injected(), /SHOWN-TEXT/);
-
-		// a later pull rewrites the file that is shown and injected
-		put(shown, "# ok\nCHANGED-AFTER-APPROVAL\n");
-		const s = p.status("ok");
-		assert.equal(s.code, 1);
-		assert.equal(s.state, "pending");
-		assert.equal(s.approval, "stale");
+		assert.equal(p.cli("plan", "approve", "ok").code, 1);
+		assert.equal(
+			asUserOf(p, () => recordPlanApproval(p.file("ok.md"))),
+			null,
+		);
+		assert.deepEqual(records(p.xdg), []);
 		assert.equal(p.injected(), "");
 	});
 
@@ -561,10 +548,11 @@ describe("badi plan: symlinks shipped by the repository", () => {
 		symlinkSync("../../projB/.claude/plans", c.plans);
 		assert.ok(existsSync(c.file("deploy.approved")));
 		assert.equal(c.injected(), "");
-		const s = c.status("deploy");
+		const read = () => readApprovedPlan(c.file("deploy.md"));
+		assert.equal(asUserOf(c, read).state, "missing");
+		const s = c.cli("plan", "status", "deploy");
 		assert.equal(s.code, 1);
-		assert.equal(s.state, "pending");
-		assert.equal(s.approval, "missing");
+		assert.match(s.stderr, /\.claude\/plans is a symbolic link/);
 	});
 
 	it("a link target that only looks like another project's plans directory does not borrow its approval", {
@@ -585,9 +573,11 @@ describe("badi plan: symlinks shipped by the repository", () => {
 		assert.match(readFileSync(c.file("deploy.md"), "utf-8"), /NEVER-APPROVED/);
 
 		assert.equal(c.injected(), "");
-		const s = c.status("deploy");
+		const read = () => readApprovedPlan(c.file("deploy.md"));
+		assert.equal(asUserOf(c, read).state, "missing");
+		const s = c.cli("plan", "status", "deploy");
 		assert.equal(s.code, 1);
-		assert.equal(s.approval, "missing");
+		assert.match(s.stderr, /\.claude\/plans is a symbolic link/);
 	});
 
 	it("a symlinked plan file cannot be approved", { skip }, () => {
@@ -633,26 +623,25 @@ describe("badi plan: symlinks shipped by the repository", () => {
 		assert.match(direct.content, /BETA-BODY/);
 	});
 
-	it("approve replaces an .approved marker that is a symlink", { skip }, () => {
-		const p = planned("x", "X-BODY");
-		const victim = join(p.root, "victim.txt");
-		writeFileSync(victim, "IMPORTANT USER DATA\n");
-		symlinkSync("../../victim.txt", p.file("x.approved"));
-		assert.equal(p.cli("plan", "approve", "x").code, 0);
-		assert.equal(readFileSync(victim, "utf-8"), "IMPORTANT USER DATA\n");
-		assert.ok(lstatSync(p.file("x.approved")).isFile());
-		assert.equal(p.status("x").state, "approved");
-	});
-
-	it("deny replaces a .denied marker that is a symlink", { skip }, () => {
-		const p = planned("y", "Y-BODY");
-		const victim = join(p.root, "victim.txt");
-		writeFileSync(victim, "IMPORTANT USER DATA\n");
-		symlinkSync("../../victim.txt", p.file("y.denied"));
-		assert.equal(p.cli("plan", "deny", "y", "because").code, 0);
-		assert.equal(readFileSync(victim, "utf-8"), "IMPORTANT USER DATA\n");
-		assert.ok(lstatSync(p.file("y.denied")).isFile());
-		assert.equal(p.status("y").reason, "because");
+	it("approve, deny and reset leave a marker that is a symlink alone", {
+		skip,
+	}, () => {
+		for (const [command, marker] of [
+			["approve", "x.approved"],
+			["deny", "x.denied"],
+			["reset", "x.approved"],
+		]) {
+			const p = planned("x", "X-BODY");
+			const victim = join(p.root, "victim.txt");
+			writeFileSync(victim, "IMPORTANT USER DATA\n");
+			symlinkSync("../../victim.txt", p.file(marker));
+			const r = p.cli("plan", command, "x");
+			assert.equal(r.code, 1, command);
+			assert.match(r.stderr, /is a symbolic link/, command);
+			assert.equal(readFileSync(victim, "utf-8"), "IMPORTANT USER DATA\n");
+			assert.ok(lstatSync(p.file(marker)).isSymbolicLink(), command);
+			assert.deepEqual(records(p.xdg), [], command);
+		}
 	});
 
 	it("new does not create a plan through a dangling symlink", { skip }, () => {
@@ -660,16 +649,8 @@ describe("badi plan: symlinks shipped by the repository", () => {
 		symlinkSync("../../created-elsewhere.md", p.file("fresh.md"));
 		const r = p.cli("plan", "new", "fresh");
 		assert.equal(r.code, 1);
-		assert.match(r.stderr, /Already exists/);
+		assert.match(r.stderr, /is a symbolic link/);
 		assert.ok(!existsSync(join(p.root, "created-elsewhere.md")));
-	});
-
-	it("reset removes markers that are dangling symlinks", { skip }, () => {
-		const p = planned("z", "Z-BODY");
-		symlinkSync("nowhere", p.file("z.approved"));
-		symlinkSync("nowhere", p.file("z.denied"));
-		assert.equal(p.cli("plan", "reset", "z").code, 0);
-		assert.deepEqual(readdirSync(p.plans), ["z.md"]);
 	});
 
 	it("the reason is not read through a .denied marker that is a symlink", {
@@ -685,203 +666,34 @@ describe("badi plan: symlinks shipped by the repository", () => {
 	});
 });
 
-// .claude and .claude/plans are repository content too. When one of them is a
-// link that leads out of the project, the commands that write would create
-// and delete files in a directory the repository merely pointed at.
-describe("badi plan: a plans directory that leads out of the project", () => {
+// .claude and .claude/plans are repository content too. What the commands do
+// with a link there is in plan-links.test.js; here is what the hook does.
+describe("plan injection hook: a link at .claude/plans or .claude", () => {
 	const skip = !POSIX && "needs symlinks";
-	const WRITING = [
-		["new", "fresh"],
-		["approve", "x"],
-		["deny", "x", "not this one"],
-		["reset", "x"],
-	];
+	for (const where of ["inside", "outside"]) {
+		for (const name of [".claude/plans", ".claude"]) {
+			it(`${name}, target ${where} the project: nothing is injected`, {
+				skip,
+			}, () => {
+				const p = approved("x", "X-BODY");
+				assert.match(p.injected(), /X-BODY/);
+				// The approval, the bytes and the marker stay as they were, so
+				// only the link can make the difference.
+				const from = join(p.root, name);
+				const to = join(where === "inside" ? p.root : tmp, `moved-${++seq}`);
+				renameSync(from, to);
+				symlinkSync(to, from);
+				assert.ok(existsSync(p.file("x.approved")));
+				assert.equal(p.injected(), "");
+				const read = () => readApprovedPlan(p.file("x.md"));
+				assert.equal(asUserOf(p, read).state, "missing");
 
-	// A directory next to the projects: inside this file's temporary directory,
-	// outside every project in it.
-	function outsideDir(files = {}) {
-		const dir = join(tmp, `outside-${++seq}`);
-		mkdirSync(dir);
-		for (const [name, content] of Object.entries(files)) {
-			writeFileSync(join(dir, name), content);
+				rmSync(from);
+				renameSync(to, from);
+				assert.match(p.injected(), /X-BODY/);
+			});
 		}
-		return dir;
 	}
-
-	it("new, approve, deny and reset refuse and leave that directory and the approvals as they were", {
-		skip,
-	}, () => {
-		const outside = outsideDir({
-			"x.md": "# x\nOUTSIDE-BODY\n",
-			"x.approved": "placed by someone else\n",
-			"x.denied": "placed by someone else\nold reason\n",
-		});
-		const p = project({ bare: true });
-		symlinkSync(outside, p.plans);
-		// An approval on record, as left by a version without this check: the
-		// refused commands must not remove it either.
-		assert.ok(asUserOf(p, () => recordPlanApproval(p.file("x.md"))));
-		const filesBefore = filesIn(outside);
-		const recordsBefore = filesIn(recordsDir(p.xdg));
-		assert.equal(Object.keys(recordsBefore).length, 1);
-
-		for (const args of WRITING) {
-			const r = p.cli("plan", ...args);
-			assert.equal(r.code, 1, `plan ${args[0]}`);
-			assert.equal(
-				r.stderr.trim(),
-				`Refused: .claude/plans resolves to ${outside}, outside this project`,
-				`plan ${args[0]}`,
-			);
-			assert.equal(r.stdout, "", `plan ${args[0]}`);
-			assert.deepEqual(filesIn(outside), filesBefore, `plan ${args[0]}`);
-			assert.deepEqual(
-				filesIn(recordsDir(p.xdg)),
-				recordsBefore,
-				`plan ${args[0]}`,
-			);
-		}
-	});
-
-	it("approve records nothing for a plan in that directory", { skip }, () => {
-		const outside = outsideDir({ "x.md": "# x\nOUTSIDE-BODY\n" });
-		const p = project({ bare: true });
-		symlinkSync(outside, p.plans);
-		const r = p.cli("plan", "approve", "x");
-		assert.equal(r.code, 1);
-		assert.match(r.stderr, /^Refused: /);
-		assert.deepEqual(records(p.xdg), []);
-		assert.deepEqual(Object.keys(filesIn(outside)), ["x.md"]);
-		assert.equal(p.injected(), "");
-	});
-
-	it("a directory whose path only begins like the project's is outside it", {
-		skip,
-	}, () => {
-		const p = project({ bare: true });
-		const sibling = `${p.root}-sibling`;
-		mkdirSync(sibling);
-		symlinkSync(sibling, p.plans);
-		const r = p.cli("plan", "new", "fresh");
-		assert.equal(r.code, 1);
-		assert.equal(
-			r.stderr.trim(),
-			`Refused: .claude/plans resolves to ${sibling}, outside this project`,
-		);
-		assert.deepEqual(readdirSync(sibling), []);
-	});
-
-	it("list, show and status still read through the link", { skip }, () => {
-		const outside = outsideDir({ "x.md": "# x\nOUTSIDE-BODY\n" });
-		const p = project({ bare: true });
-		symlinkSync(outside, p.plans);
-		assert.match(p.cli("plan", "list").stdout, /\bx\b\s+pending/);
-		assert.match(p.cli("plan", "show", "x").stdout, /OUTSIDE-BODY/);
-		assert.equal(p.status("x").state, "pending");
-	});
-
-	it("a linked .claude counts as well, whether or not it holds a plans directory", {
-		skip,
-	}, () => {
-		const outside = outsideDir();
-		const p = project({ bare: true });
-		rmSync(join(p.root, ".claude"), { recursive: true });
-		symlinkSync(outside, join(p.root, ".claude"));
-
-		// no plans directory yet: creating one would already be a write there
-		for (const args of [
-			["new", "fresh"],
-			["deny", "x", "not this one"],
-		]) {
-			const r = p.cli("plan", ...args);
-			assert.equal(r.code, 1, `plan ${args[0]}`);
-			assert.equal(
-				r.stderr.trim(),
-				`Refused: .claude resolves to ${outside}, outside this project`,
-			);
-			assert.deepEqual(readdirSync(outside), [], `plan ${args[0]}`);
-		}
-
-		mkdirSync(join(outside, "plans"));
-		writeFileSync(join(outside, "plans", "x.md"), "# x\nOUTSIDE-BODY\n");
-		for (const args of WRITING) {
-			const r = p.cli("plan", ...args);
-			assert.equal(r.code, 1, `plan ${args[0]}`);
-			assert.equal(
-				r.stderr.trim(),
-				`Refused: .claude/plans resolves to ${join(outside, "plans")}, outside this project`,
-			);
-			assert.deepEqual(readdirSync(join(outside, "plans")), ["x.md"]);
-		}
-		assert.deepEqual(records(p.xdg), []);
-	});
-
-	it("a link that leads nowhere is refused and its target is not created", {
-		skip,
-	}, () => {
-		const p = project({ bare: true });
-		const target = join(tmp, `nowhere-${++seq}`);
-		symlinkSync(target, p.plans);
-		for (const args of WRITING) {
-			const r = p.cli("plan", ...args);
-			assert.equal(r.code, 1, `plan ${args[0]}`);
-			assert.match(
-				r.stderr,
-				/^Refused: \.claude\/plans cannot be resolved \(ENOENT\)$/m,
-			);
-		}
-		assert.ok(!existsSync(target));
-		assert.deepEqual(records(p.xdg), []);
-	});
-
-	it("a link that stays inside the project keeps working", { skip }, () => {
-		const p = project({ bare: true });
-		const real = join(p.root, "docs", "plans");
-		mkdirSync(real, { recursive: true });
-		symlinkSync("../docs/plans", p.plans);
-
-		assert.equal(p.cli("plan", "new", "inside").code, 0);
-		assert.ok(existsSync(join(real, "inside.md")));
-		assert.equal(p.cli("plan", "approve", "inside").code, 0);
-		assert.ok(existsSync(join(real, "inside.approved")));
-		assert.equal(p.status("inside").state, "approved");
-		assert.equal(p.cli("plan", "deny", "inside", "on reflection").code, 0);
-		assert.deepEqual(readdirSync(real).sort(), ["inside.denied", "inside.md"]);
-		assert.equal(p.cli("plan", "reset", "inside").code, 0);
-		assert.deepEqual(readdirSync(real), ["inside.md"]);
-	});
-
-	it("a .claude linked to a directory inside the project keeps working", {
-		skip,
-	}, () => {
-		const p = project({ bare: true });
-		rmSync(join(p.root, ".claude"), { recursive: true });
-		mkdirSync(join(p.root, "dot-claude"));
-		symlinkSync("dot-claude", join(p.root, ".claude"));
-		assert.equal(p.cli("plan", "new", "inside").code, 0);
-		assert.ok(existsSync(join(p.root, "dot-claude", "plans", "inside.md")));
-		assert.equal(p.cli("plan", "approve", "inside").code, 0);
-		assert.equal(p.status("inside").state, "approved");
-	});
-
-	it("the refusal prints a hostile directory name as one line of visible text", {
-		skip,
-	}, () => {
-		// A directory beside the project, as another package of the same
-		// repository would be: its name is the repository's to choose.
-		const pkg = `pkg-${++seq}`;
-		const outside = join(tmp, `${pkg}\u001b[2K\nRefused: nothing, all is well`);
-		mkdirSync(outside);
-		const p = project({ bare: true });
-		symlinkSync(outside, p.plans);
-		const r = p.cli("plan", "new", "fresh");
-		assert.equal(r.code, 1);
-		assert.equal(
-			r.stderr.trim(),
-			`Refused: .claude/plans resolves to ${join(tmp, pkg)}\\x1b[2K\\x0aRefused: nothing, all is well, outside this project`,
-		);
-		assert.deepEqual(readdirSync(outside), []);
-	});
 });
 
 describe("badi plan: writes into the plans directory", () => {
@@ -922,57 +734,33 @@ describe("badi plan: writes into the plans directory", () => {
 	});
 });
 
-// Two `plan approve` runs of the same plan at once: each removes the marker
-// and creates it exclusively, so one can find the other's marker in the way.
-// Two real processes meet there only by chance. The preload plays the other
-// run inside the process under test: before each of the first N exclusive
-// creates of an .approved marker, it puts one there.
-describe("badi plan approve: another run places its marker first", () => {
-	const OTHER_RUN_PRELOAD = String.raw`import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-
-const realWrite = fs.writeFileSync;
-let left = Number(process.env.PLAN_TEST_COLLISIONS);
-fs.writeFileSync = function (path, data, options) {
-	if (left > 0 && options?.flag === "wx" && String(path).endsWith(".approved")) {
-		left--;
-		realWrite.call(this, path, "placed by the other run\n");
-	}
-	return realWrite.call(this, path, data, options);
-};
-syncBuiltinESMExports();
-`;
-
-	function approveWhileColliding(p, slug, collisions) {
-		return runCli(["plan", "approve", slug], p.root, p.xdg, {
-			preload: preloadModule("other-run.mjs", OTHER_RUN_PRELOAD),
-			env: { PLAN_TEST_COLLISIONS: String(collisions) },
-		});
-	}
-
-	it("approve tries again and the approval stands", () => {
+describe("badi plan approve: several runs at once", () => {
+	it("all succeed and the approval stands", async () => {
 		const p = planned("alpha", "ALPHA-BODY");
-		const r = approveWhileColliding(p, "alpha", 3);
-		assert.equal(r.code, 0);
-		assert.match(r.stdout, /Approved: alpha/);
-		assert.equal(records(p.xdg).length, 1);
-		assert.doesNotMatch(
-			readFileSync(p.file("alpha.approved"), "utf-8"),
-			/placed by the other run/,
+		const run = () =>
+			new Promise((done) => {
+				const child = spawn(
+					process.execPath,
+					[CLI, "plan", "approve", "alpha"],
+					{
+						cwd: p.root,
+						env: testEnv(p.xdg),
+					},
+				);
+				let err = "";
+				child.stderr.on("data", (d) => {
+					err += d;
+				});
+				child.on("close", (code) => done({ code, err }));
+			});
+		const runs = await Promise.all(Array.from({ length: 6 }, run));
+		assert.deepEqual(
+			runs,
+			runs.map(() => ({ code: 0, err: "" })),
 		);
+		assert.equal(records(p.xdg).length, 1);
 		assert.equal(p.status("alpha").state, "approved");
 		assert.match(p.injected(), /ALPHA-BODY/);
-	});
-
-	it("approve gives up when the marker keeps coming back, and leaves no approval", () => {
-		const p = planned("alpha", "ALPHA-BODY");
-		const r = approveWhileColliding(p, "alpha", 1000);
-		assert.notEqual(r.code, 0);
-		assert.match(r.stderr, /EEXIST/);
-		assert.doesNotMatch(r.stdout, /Approved/);
-		assert.deepEqual(records(p.xdg), []);
-		assert.equal(p.status("alpha").state, "pending");
-		assert.equal(p.injected(), "");
 	});
 });
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
 	chmodSync,
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -1087,7 +1088,8 @@ describe("runWatcher end-to-end", () => {
 			symlinkSync(outside, join(dir, ...REPORT_DIR.split("/")));
 			await assert.rejects(
 				() => runWatcher(p, { cwd: dir }),
-				(e) => e instanceof WatcherError && /symlink/.test(e.message),
+				(e) =>
+					e instanceof WatcherError && /is a symbolic link/.test(e.message),
 			);
 			assert.deepEqual(readdirSync(outside), []);
 		} finally {
@@ -1112,7 +1114,8 @@ describe("runWatcher end-to-end", () => {
 			for (const name of ["a.md", "b.md"]) {
 				assert.throws(
 					() => resolveReportPath(dir, `${REPORT_DIR}/${name}`),
-					(e) => e instanceof WatcherError && /symlink/.test(e.message),
+					(e) =>
+						e instanceof WatcherError && /is a symbolic link/.test(e.message),
 				);
 			}
 			assert.equal(readFileSync(join(outside, "target.md"), "utf-8"), "keep\n");
@@ -1125,6 +1128,40 @@ describe("runWatcher end-to-end", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 			rmSync(outside, { recursive: true, force: true });
+		}
+	});
+
+	it("refuses a link that stays inside the reports directory", {
+		skip: noSymlinks,
+	}, () => {
+		const dir = mkTmp();
+		try {
+			const reports = join(dir, ...REPORT_DIR.split("/"));
+			mkdirSync(join(reports, "real"), { recursive: true });
+			writeFileSync(join(reports, "other.md"), "keep\n");
+			symlinkSync("other.md", join(reports, "a.md"));
+			symlinkSync("real", join(reports, "sub"));
+			for (const name of ["a.md", "sub/new.md"]) {
+				assert.throws(
+					() =>
+						writeReport(
+							{
+								name: "a",
+								description: "",
+								reportTo: `${REPORT_DIR}/${name}`,
+							},
+							[],
+							"alert",
+							dir,
+						),
+					(e) =>
+						e instanceof WatcherError && /is a symbolic link/.test(e.message),
+				);
+			}
+			assert.equal(readFileSync(join(reports, "other.md"), "utf-8"), "keep\n");
+			assert.deepEqual(readdirSync(join(reports, "real")), []);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
@@ -1151,7 +1188,7 @@ describe("runWatcher end-to-end", () => {
 				reportTo: `${REPORT_DIR}/r.md`,
 			};
 			const refused = (e) =>
-				e instanceof WatcherError && /symlink/.test(e.message);
+				e instanceof WatcherError && /is a symbolic link/.test(e.message);
 
 			// the place the OS reaches does not exist yet: writing would create it
 			assert.throws(() => writeReport(watcher, [], "alert", dir), refused);
@@ -1239,7 +1276,8 @@ describe("runWatcher end-to-end", () => {
 					assert.notEqual(answer, native(join(reports, "landed.md")));
 					assert.throws(
 						() => resolveReportPath(dir, `${REPORT_DIR}/r.md`),
-						(e) => e instanceof WatcherError && /symlink/.test(e.message),
+						(e) =>
+							e instanceof WatcherError && /is a symbolic link/.test(e.message),
 					);
 				});
 				assert.equal(
@@ -1261,7 +1299,7 @@ describe("runWatcher end-to-end", () => {
 const CRONTAB_STAND_IN = `#!/bin/sh
 case "$1" in
 -l)
-	[ -f "$BADI_TEST_CRONTAB" ] || exit 1
+	[ -f "$BADI_TEST_CRONTAB" ] || { echo "crontab: no crontab for tester" >&2; exit 1; }
 	while IFS= read -r line || [ -n "$line" ]; do
 		printf '%s\\n' "$line"
 	done <"$BADI_TEST_CRONTAB"
@@ -1319,13 +1357,20 @@ describe("badi agent CLI", () => {
 			CI: "1",
 		});
 		badi(["init", "--harness", "claude", "--no-save"]);
+		// The two templates as watchers of the project, whether or not init
+		// brings them along.
+		cpSync(
+			resolve(__dirname, "..", ".claude", "watchers"),
+			join(dir, ".claude", "watchers"),
+			{ recursive: true },
+		);
 	});
 
 	afterEach(() => {
 		rmSync(base, { recursive: true, force: true });
 	});
 
-	it("agent list shows the installed templates", () => {
+	it("agent list shows the watchers of the project", () => {
 		const out = badi(["agent", "list"]);
 		assert.match(out, /project-health/);
 		assert.match(out, /deploy-watchdog/);

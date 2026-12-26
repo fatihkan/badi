@@ -95,8 +95,8 @@ Show the result in the output format below and stop.
 ### Step 6: Tag and Release (only on request)
 
 Use `/ship` for the release itself. If the user wants a step done here instead, each of these
-needs its own explicit yes, given after you have shown the exact command and what it will
-affect:
+needs its own explicit yes in this conversation, given after you have shown the exact command
+and what it will affect:
 
 1. **Tag** the release and push that one tag: `git tag vX.Y.Z`, then `git push origin vX.Y.Z`
 2. **Create the GitHub release** from the tag:

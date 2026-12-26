@@ -32,3 +32,7 @@ After opting in, the active set lives in `.claude/skills/` (only the ones you pi
 `ai-automation`, `consulting`, `content`, `customer-success`, `data-analytics`, `design`, `design-tokens`, `development`, `devops`, `ecommerce`, `email`, `finance`, `frontend-taste`, `marketing`, `mobile`, `product`, `productivity`, `sales`, `security`, `security-check`, `seo`, `seo-crawl-budget`, `social-media`, `startup`, `testing`
 
 Each category contains one or more `SKILL.md` files. Browse the [vault on GitHub](https://github.com/fatihkan/badi/tree/main/.claude/skills-vault) to see what's inside.
+
+## Tool permissions
+
+Every shipped skill declares `allowed-tools: Read Grep Glob`. The field is a grant, not a restriction: Claude Code may use the listed tools without asking while the skill is active, and asks for the others according to your permission settings. Older versions listed more. `badi update` narrows a line that is exactly what an older badi shipped and leaves customised lines alone; `badi doctor` warns about activated skills that pre-approve more than reading.

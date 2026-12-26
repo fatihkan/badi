@@ -181,6 +181,7 @@ describe("narrowSkillGrants", () => {
 			const file = put(root, "skills", "seo", text);
 			assert.deepEqual(narrow(root), {
 				changes: [],
+				links: [],
 				warnings: [],
 				error: null,
 			});
@@ -204,8 +205,9 @@ describe("narrowSkillGrants", () => {
 		symlinkSync(theirs, place(root, "skills", "sales"));
 		const r = narrow(root);
 		assert.deepEqual(r.changes, []);
-		assert.equal(r.warnings.length, 2);
-		assert.match(r.warnings.join("\n"), /skills\/seo is a symbolic link/);
+		assert.deepEqual(r.links, [".claude/skills/seo"]);
+		assert.equal(r.warnings.length, 1);
+		assert.match(r.warnings[0], /sales\/SKILL\.md is a symbolic link/);
 		assert.equal(readFileSync(theirs, "utf-8"), skill(WIDE));
 	});
 
@@ -274,7 +276,19 @@ describe("badi doctor on activated skills", () => {
 
 	for (const [what, text, tools] of [
 		["a customised line", skill(`${WIDE} Task`), "Write, Edit, Bash, Task"],
-		["a scoped rule", skill("allowed-tools: Bash(git *) Read"), "Bash(git *)"],
+		[
+			"a broad tool next to a scoped rule",
+			skill("allowed-tools: Bash(git *) Write"),
+			"Write",
+		],
+		["a scope of wildcards", skill("allowed-tools: Bash(*)"), "Bash(*)"],
+		[
+			"any domain",
+			skill("allowed-tools: WebFetch(domain:*)"),
+			"WebFetch(domain:*)",
+		],
+		["an unknown tool", skill("allowed-tools: Foo(git x)"), "Foo(git x)"],
+		["a tool of an MCP server", skill("allowed-tools: mcp__x__y"), "mcp__x__y"],
 		["a flow list", skill('allowed-tools: ["Read", "Bash"]'), "Bash"],
 		["a block list", skill("allowed-tools:\n  - Read\n- Bash"), "Bash"],
 		["a folded value", skill("allowed-tools: >-\n  Read\n  Bash"), "Bash"],
@@ -310,15 +324,45 @@ describe("badi doctor on activated skills", () => {
 		assert.match(text, /and 11 more like these/);
 	});
 
+	it("does not warn about scoped rules", () => {
+		const root = mkTmp();
+		const line =
+			"allowed-tools: Read, Bash(git status *), Edit(src/**), WebFetch(domain:example.com)";
+		put(root, "skills", "own", skill(line));
+		assert.equal(check(root), true);
+	});
+
+	it("names linked skills in one line, which is no warning", LINKS, () => {
+		const root = mkTmp();
+		const outside = mkTmp();
+		writeFileSync(join(outside, "SKILL.md"), skill(WIDE));
+		mkdirSync(join(root, ".claude", "skills"), { recursive: true });
+		for (const name of ["a", "b"]) {
+			symlinkSync(outside, join(root, ".claude", "skills", name));
+		}
+		const r = check(root);
+		assert.equal(r.status, "pass");
+		assert.equal(r.detail.length, 1);
+		assert.match(r.detail[0], /not checked \(symbolic links\): a, b$/);
+		// The doctor counts it as passed and still prints the line.
+		const c = claude
+			.doctor({ target: root, src: SRC })
+			.checks.find((x) => x.label.startsWith("Active skills hold"));
+		assert.deepEqual([c.status, c.detail], ["pass", r.detail]);
+	});
+
 	it("says which skill it could not look into", LINKS, () => {
 		const root = mkTmp();
-		mkdirSync(join(root, ".claude", "skills"), { recursive: true });
-		symlinkSync(mkTmp(), join(root, ".claude", "skills", "linked"));
+		mkdirSync(join(root, ".claude", "skills", "own"), { recursive: true });
+		symlinkSync(
+			join(mkTmp(), "x"),
+			join(root, ".claude", "skills", "own", "SKILL.md"),
+		);
 		const r = check(root);
 		assert.equal(r.status, "warn");
 		assert.match(
 			r.detail[0],
-			/not checked: .*skills\/linked is a symbolic link/,
+			/not checked: .*own\/SKILL\.md is a symbolic link/,
 		);
 	});
 });
@@ -355,7 +399,7 @@ describe("the command line", () => {
 
 		const before = badi(root, home, "doctor", "--harness", "claude");
 		assert.equal(before.status, 0, before.out);
-		assert.match(before.out, /!! {2}Active skills pre-approve only Read/);
+		assert.match(before.out, /!! {2}Active skills hold no broad tool grants/);
 
 		const dry = badi(root, home, "update", "--harness", "claude", "--dry-run");
 		assert.equal(dry.status, 0, dry.out);
@@ -371,6 +415,6 @@ describe("the command line", () => {
 		assert.deepEqual(readdirSync(dirname(file)), ["SKILL.md"]);
 
 		const after = badi(root, home, "doctor", "--harness", "claude");
-		assert.match(after.out, /OK {2}Active skills pre-approve only Read/);
+		assert.match(after.out, /OK {2}Active skills hold no broad tool grants/);
 	});
 });

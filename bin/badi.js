@@ -232,7 +232,7 @@ function showHelp() {
 	console.log("");
 	console.log(chalk.bold("Plugin Options:"));
 	console.log(
-		"  badi plugin install <source>   Install a plugin (git URL or npm package)",
+		"  badi plugin install <source>   Install from git (npm: stores the .tgz, not unpacked)",
 	);
 	console.log("  badi plugin remove <name>      Remove a plugin");
 	console.log("  badi plugin list               List installed plugins");
@@ -397,7 +397,9 @@ function showHelp() {
 		"  badi taste show default     # Print the default variant's SKILL.md",
 	);
 	console.log("  badi taste prompt brutalist # Trigger example");
-	console.log("  badi taste status           # Install status (9/9)");
+	console.log(
+		"  badi taste status           # Variants in this package, active here or not",
+	);
 	console.log("");
 	console.log(chalk.bold("Publish Commands (v1.11+):"));
 	console.log("  badi publish check                # pre-publish check");

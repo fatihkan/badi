@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -20,10 +21,12 @@ import {
 	checkGhCli,
 	checkHomebrewFormula,
 	checkLint,
+	checkNpmTest,
 	checkPackageJson,
 	checkScoopManifest,
 	parseTestSummary,
 	runChecks,
+	TEST_TIMEOUT_MS,
 } from "../lib/commands/release.js";
 
 describe("release checks (post C2 refactor)", () => {
@@ -55,6 +58,34 @@ describe("release checks (post C2 refactor)", () => {
 		});
 		assert.equal(r.level, "ok");
 		assert.match(r.label, /x v1\.0\.0/);
+	});
+
+	it("checkNpmTest names a timeout, and passes an exit code on", {
+		skip: process.platform === "win32" && "the stand-in is a script",
+	}, () => {
+		assert.equal(TEST_TIMEOUT_MS, 15 * 60 * 1000);
+		const bin = mkdtempSync(join(tmpdir(), "badi-npm-stand-in-"));
+		const path = process.env.PATH;
+		const npm = (body) => {
+			writeFileSync(join(bin, "npm"), `#!/bin/sh\n${body}\n`);
+			chmodSync(join(bin, "npm"), 0o755);
+		};
+		try {
+			process.env.PATH = bin;
+			npm("exec /bin/sleep 20");
+			const slow = checkNpmTest({ testTimeoutMs: 600 });
+			assert.equal(slow.level, "fail");
+			assert.equal(slow.info, "timeout: stopped after 0.01 min");
+			npm('echo "# fail 2"; exit 3');
+			assert.equal(checkNpmTest({}).info, "exit 3, 2 fail");
+			npm("kill -9 $$");
+			assert.equal(checkNpmTest({}).info, "ended by SIGKILL");
+			npm('echo "# pass 5"; echo "# fail 0"');
+			assert.equal(checkNpmTest({}).info, "5 tests passed");
+		} finally {
+			process.env.PATH = path;
+			rmSync(bin, { recursive: true, force: true });
+		}
 	});
 
 	it("checkBranch returns level field", () => {

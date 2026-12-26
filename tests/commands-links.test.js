@@ -548,6 +548,24 @@ describe("the same commands in a normal project", () => {
 		assert.deepEqual(snapshot(s.project), files);
 	});
 
+	it("agent create --dry-run shows the file and writes nothing", () => {
+		const s = sandbox();
+		for (const template of [[], ["--template", "project-health"]]) {
+			const r = badi(s, ["agent", "create", "w1", ...template, "--dry-run"]);
+			assert.equal(r.status, 0, r.out);
+			assert.match(r.out, /DRY-RUN/);
+			assert.match(r.out, /Would create: .*w1\.md/);
+			assert.match(r.out, /^name: w1$/m);
+			assert.deepEqual(snapshot(s.project), {});
+		}
+	});
+
+	it("help describes what taste status reports", () => {
+		const r = badi(sandbox(), ["help"]);
+		assert.match(r.out, /badi taste status\s+# Variants in this package/);
+		assert.doesNotMatch(r.out, /9\/9/);
+	});
+
 	it("mobile version bump changes every file", () => {
 		const s = sandbox({
 			project: {

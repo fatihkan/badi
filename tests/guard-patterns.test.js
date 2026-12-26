@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
 	accessSync,
+	chmodSync,
 	constants,
 	mkdirSync,
 	mkdtempSync,
@@ -510,15 +511,25 @@ describe("guards let ordinary work through", () => {
 });
 
 describe("guard-bash refuses what the reader adds, and not its neighbours", () => {
-	const by = { "@hard": [], "@soft": [], "@allow": [] };
+	const by = { "@hard": [], "@soft": [], "@saved": [], "@allow": [] };
 	let section;
 	for (const line of readCommands("guard-stage2.txt")) {
 		if (Object.hasOwn(by, line)) section = by[line];
 		else section.push(line);
 	}
-	const { "@hard": hard, "@soft": soft, "@allow": allowed } = by;
+	const {
+		"@hard": hard,
+		"@soft": soft,
+		"@saved": saved,
+		"@allow": allowed,
+	} = by;
 	secondStage("never allowed", hard, HARD);
 	secondStage("blocked with a hint", soft, SOFT);
+	secondStage(
+		"downloads that are saved and run",
+		saved,
+		/^This command is potentially dangerous\. .*look at it.*ask the user to run it/,
+	);
 	allows("the neighbours", "guard-bash", feature, allowed);
 });
 
@@ -576,6 +587,40 @@ describe("guards: git aliases that are configured already", () => {
 	];
 	allows("anything else", "guard-bash", project, harmless);
 	allows("anything else", "branch-guard", project, harmless);
+});
+
+describe("guards: a cd to a place that cannot be looked at", () => {
+	const project = makeProject("odd-places", "feature/x");
+	const places = ["a".repeat(256), `${"b/".repeat(3000)}c`, "a$'\\0'b"];
+	if (POSIX) {
+		symlinkSync("loop-b", join(project, "loop-a"));
+		symlinkSync("loop-a", join(project, "loop-b"));
+		mkdirSync(join(project, "locked", "in"), { recursive: true });
+		chmodSync(join(project, "locked"), 0o000);
+		after(() => chmodSync(join(project, "locked"), 0o700));
+		places.push("loop-a", "locked/in", "locked");
+	}
+	const around = (text) =>
+		places.flatMap((p) => [
+			`cd ${p}; ${text}`,
+			`${text}; cd ${p}`,
+			`pushd ${p}; ${text}`,
+		]);
+	refuses(
+		"does not end the reading",
+		"guard-bash",
+		project,
+		around("rm -fr build"),
+		SOFT,
+	);
+	refuses(
+		"does not end the reading",
+		"branch-guard",
+		project,
+		around("git push origin +main"),
+	);
+	allows("is nothing bad", "guard-bash", project, around("ls"));
+	allows("is nothing bad", "branch-guard", project, around("git status"));
 });
 
 describe("branch-guard refuses a push that harms a protected branch", () => {
@@ -679,6 +724,8 @@ describe("branch-guard: commits", () => {
 		`git -C ${JSON.stringify(main)} commit -m x`,
 		`ls; cd ${JSON.stringify(main)}; git commit -m x`,
 		"git checkout main && git commit -m x",
+		// one repository, whichever of its directories the command is in
+		'git "switch" main; cd dist; git commit -m x',
 	]);
 });
 

@@ -3,10 +3,20 @@
 // compared the file list with what the code reads.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -87,6 +97,87 @@ describe("npm package contents", () => {
 		];
 		const leaked = packed.filter((path) => state.some((re) => re.test(path)));
 		assert.deepEqual(leaked, []);
+	});
+
+	// The templates being in the package once made init and update copy them into
+	// every project, over a user's own watcher of that name.
+	describe("an installed package and the watchers of a project", () => {
+		const NAMES = ["project-health", "deploy-watchdog"];
+		let box;
+		let cli;
+		before(() => {
+			box = realpathSync(mkdtempSync(join(tmpdir(), "badi-installed-")));
+			const modules = join(box, "node_modules");
+			const root = join(modules, "@fatihkan", "badi");
+			for (const path of packed) {
+				mkdirSync(dirname(join(root, path)), { recursive: true });
+				cpSync(join(ROOT, path), join(root, path));
+			}
+			for (const name of Object.keys(pkg.dependencies)) {
+				symlinkSync(
+					realpathSync(join(ROOT, "node_modules", name)),
+					join(modules, name),
+					"junction",
+				);
+			}
+			cli = join(root, "bin", "badi.js");
+		});
+		after(() => rmSync(box, { recursive: true, force: true }));
+
+		const badi = (project, ...args) => {
+			const home = join(box, "home");
+			const res = spawnSync(process.execPath, [cli, ...args], {
+				cwd: project,
+				encoding: "utf-8",
+				timeout: 60000,
+				env: {
+					...process.env,
+					HOME: home,
+					USERPROFILE: home,
+					XDG_CONFIG_HOME: join(home, "xdg"),
+					BADI_STATE_HOME: join(home, "state"),
+					BADI_PREFS_HOME: home,
+					BADI_NO_UPDATE_NOTIFIER: "1",
+					BADI_TELEMETRY: "off",
+					FORCE_COLOR: "0",
+					PATH: join(home, "no-such-bin"),
+				},
+			});
+			const out = `${res.stdout}${res.stderr}`;
+			assert.equal(res.status, 0, out);
+			return out;
+		};
+		const updates = (project, harness) => {
+			for (const flags of [[], ["--force"]]) {
+				badi(project, "update", "--harness", harness, ...flags);
+			}
+		};
+
+		for (const harness of ["claude", "qwen"]) {
+			it(`${harness}: init and update leave the watchers to the user`, () => {
+				const project = mkdtempSync(join(box, "project-"));
+				const watchers = join(project, ".claude", "watchers");
+				const own = join(watchers, "project-health.md");
+				badi(project, "init", "--harness", harness, "--no-save");
+				assert.equal(existsSync(watchers), false);
+
+				// The command badi itself suggests.
+				for (const name of NAMES) {
+					badi(project, "agent", "create", name, "--template", name);
+				}
+				const mine = "---\r\nname: project-health\r\n---\nMY OWN \u00e9";
+				writeFileSync(own, mine);
+				updates(project, harness);
+				assert.equal(readFileSync(own, "utf-8"), mine);
+
+				rmSync(own);
+				updates(project, harness);
+				assert.equal(existsSync(own), false);
+				rmSync(watchers, { recursive: true });
+				updates(project, harness);
+				assert.equal(existsSync(watchers), false);
+			});
+		}
 	});
 
 	it("runs nothing when it is installed, packed or fetched from git", () => {

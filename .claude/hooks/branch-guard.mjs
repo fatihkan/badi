@@ -30,12 +30,14 @@ import {
 	askGit,
 	effectiveBranchForCommit,
 	FORCE_PUSH_RULE,
+	gitAnswer,
 	gitCall,
 	incidentLine,
 	isGitCommit,
 	isProtectedBranch,
 	isTooMuch,
 	logPath,
+	NO_ANSWER,
 	pushPlan,
 	readStdinJson,
 	repositoryOf,
@@ -51,11 +53,10 @@ import {
 const input = await readStdinJson();
 const command = input.tool_input?.command || "";
 if (!command) process.exit(0);
-startBudget();
 
 const baseDir = input.cwd || process.cwd();
 const NO_COMMITS = ["main", "master", "production"];
-const currentBranchOf = (dir) => askGit(dir, "branch", "--show-current");
+const BRANCH = ["branch", "--show-current"];
 
 const refusal = (entry, reason) => ({ entry, reason });
 
@@ -71,17 +72,29 @@ const refuseCommit = (branch) =>
 		`'${branch}' is a protected branch. Direct commits are not allowed. Switch to a feature branch: git checkout -b feature/name`,
 	);
 
+// Refused as on a protected branch: it may be one.
+const refuseUnsure = () =>
+	refusal(
+		`branch unknown, git did not answer: ${command}`,
+		"git did not answer in time, so the current branch is unknown. It may be a protected one, where this command is not allowed. Try again, or ask the user to run it.",
+	);
+
 // ─── Stage 1: the raw text and the branch that is checked out ───
 
 function judgeText() {
-	// Evaluate the repo the command actually targets (cd/git -C), not just the
-	// hook's own cwd — and ignore heredoc bodies when scanning for operations.
-	const baseBranch = currentBranchOf(resolveTargetDir(command, baseDir));
+	// Heredoc bodies are ignored when scanning for operations.
 	const scan = stripHeredocs(command);
+	const forced = FORCE_PUSH_RULE.test(scan);
+	const commits = isGitCommit(scan);
+	if (!forced && !commits) return null;
+	// Evaluate the repo the command actually targets (cd/git -C), not just the
+	// hook's own cwd.
+	const baseBranch = gitAnswer(resolveTargetDir(command, baseDir), ...BRANCH);
 
 	// Force push: block on main/master/release/* branches
 	// --force | --force-with-lease | -f flag (finding #8).
-	if (FORCE_PUSH_RULE.test(scan)) {
+	if (forced) {
+		if (baseBranch === NO_ANSWER) return refuseUnsure();
 		if (
 			baseBranch === "main" ||
 			baseBranch === "master" ||
@@ -93,7 +106,7 @@ function judgeText() {
 
 	// Only block the git commit command on protected branches (heredoc bodies
 	// stripped; tolerates git global options like `-C <path>` before `commit`).
-	if (!isGitCommit(scan)) return null;
+	if (!commits) return null;
 
 	// Do not block merge commits — git merge already creates a commit automatically
 	if (/git\s+merge\b/.test(scan)) return null;
@@ -101,6 +114,7 @@ function judgeText() {
 	// The branch the commit would actually land on: a `git switch -c`/`checkout -b`
 	// earlier in the same compound command takes effect before the commit.
 	const branch = effectiveBranchForCommit(command, baseBranch);
+	if (branch === NO_ANSWER) return refuseUnsure();
 	return NO_COMMITS.includes(branch) ? refuseCommit(branch) : null;
 }
 
@@ -112,7 +126,7 @@ const branches = new Map();
 
 function branchAt(dir) {
 	const key = repositoryOf(dir);
-	if (!branches.has(key)) branches.set(key, currentBranchOf(dir));
+	if (!branches.has(key)) branches.set(key, askGit(dir, ...BRANCH));
 	return branches.get(key);
 }
 
@@ -123,18 +137,21 @@ function followSwitch(call) {
 	let { name } = target;
 	if (name === "-") name = askGit(dir, "rev-parse", "--abbrev-ref", "@{-1}");
 	// `git checkout README.md` restores a file and stays on the branch.
-	const restores =
+	if (
 		call.sub === "checkout" &&
 		!target.created &&
-		existsSync(resolve(dir, name)) &&
-		!askGit(
+		existsSync(resolve(dir, name))
+	) {
+		const known = askGit(
 			dir,
 			"for-each-ref",
 			`refs/heads/${name}`,
 			`refs/remotes/*/${name}`,
 		);
-	if (!restores)
-		branches.set(repositoryOf(dir), name.replace(/^refs\/heads\//, ""));
+		if (!known) return;
+		if (known === NO_ANSWER) name = NO_ANSWER;
+	}
+	branches.set(repositoryOf(dir), name.replace(/^refs\/heads\//, ""));
 }
 
 function judgePush({ dir, texts }) {
@@ -147,6 +164,12 @@ function judgePush({ dir, texts }) {
 				"This push would overwrite or delete protected branches as well. Name the branches to push.",
 			);
 		}
+		// Would it be refused if the current branch is a protected one?
+		const unsure =
+			dst === NO_ANSWER
+				? force || remove || src !== dst
+				: src === NO_ANSWER && !force && !remove && NO_COMMITS.includes(dst);
+		if (unsure) return refuseUnsure();
 		// A name only the shell knows: a forced push may hit a protected one.
 		if (dst.startsWith(UNKNOWN) && force) {
 			return refusal(
@@ -190,7 +213,9 @@ function judgeCommands() {
 		} else if (call.sub === "commit") {
 			// Do not block merge commits: this one concludes the merge before it.
 			const branch = branchAt(call.dir);
-			if (!merged && NO_COMMITS.includes(branch)) return refuseCommit(branch);
+			if (merged) continue;
+			if (branch === NO_ANSWER) return refuseUnsure();
+			if (NO_COMMITS.includes(branch)) return refuseCommit(branch);
 		} else {
 			followSwitch(call);
 		}
@@ -203,7 +228,10 @@ let judged = false; // by stage 1
 try {
 	refused = judgeText();
 	judged = true;
-	refused ??= judgeCommands();
+	if (!refused) {
+		startBudget();
+		refused = judgeCommands();
+	}
 } catch (e) {
 	// It cannot be read: the decision of stage 1 stands. Unless there is just too
 	// much of it to say that it does no harm.
@@ -212,11 +240,16 @@ try {
 	else if (!judged) throw e;
 }
 if (refused) {
-	appendLog(
-		logPath("incident-log.md"),
-		incidentLine("BRANCH-GUARD", "BLOCK", refused.entry),
-	);
+	// First, so that nothing that fails while logging can take it back.
 	writeDecision("block", refused.reason);
+	try {
+		appendLog(
+			logPath("incident-log.md"),
+			incidentLine("BRANCH-GUARD", "BLOCK", refused.entry),
+		);
+	} catch {
+		// refused, but not logged
+	}
 }
 
 process.exit(0);

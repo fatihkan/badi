@@ -1,9 +1,10 @@
 // Badi skills komutu testleri (v1.17+ opt-in model).
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -132,6 +133,15 @@ describe("badi skills", () => {
 		assert.match(out, /1 active skills reset/);
 	});
 
+	it("clear leaves a directory with a foreign name and resets the rest", () => {
+		run(["skills", "add", "seo", "marketing"], cwd);
+		mkdirSync(join(cwd, ".claude", "skills", "my_skill"));
+		const out = run(["skills", "clear"], cwd);
+		assert.match(out, /2 active skills reset/);
+		assert.match(out, /Left in place.*\n.*my_skill/);
+		assert.deepEqual(readdirSync(join(cwd, ".claude", "skills")), ["my_skill"]);
+	});
+
 	it("clear warns quietly on an empty list", () => {
 		const out = run(["skills", "clear"], cwd);
 		assert.match(out, /nothing to reset/);
@@ -214,6 +224,101 @@ describe("badi skills and links", {
 		);
 		refused(["auto-install", "--yes"]);
 		intact();
+	});
+
+	it("list and available do not show what a linked directory holds", () => {
+		for (const [sub, rel] of [
+			["list", "skills"],
+			["available", "skills-vault"],
+		]) {
+			const at = join(cwd, ".claude", rel);
+			rmSync(at, { recursive: true });
+			symlinkSync(outside, at);
+			const r = spawnSync("node", [CLI, "skills", sub], {
+				cwd,
+				encoding: "utf-8",
+			});
+			assert.equal(r.status, 1);
+			assert.match(r.stderr, /is a symbolic link/);
+			assert.doesNotMatch(r.stdout + r.stderr, /photos/);
+			rmSync(at);
+			mkdirSync(at);
+		}
+	});
+
+	it("auto-install exits 1 when a skill could not be copied", () => {
+		const vault = join(cwd, ".claude", "skills-vault");
+		mkdirSync(join(vault, "design"));
+		symlinkSync(
+			join(outside, "seo", "keep.txt"),
+			join(vault, "design", "SKILL.md"),
+		);
+		writeFileSync(
+			join(cwd, "package.json"),
+			JSON.stringify({ dependencies: { react: "^18" } }),
+		);
+		refused(["auto-install", "--yes"]);
+		assert.deepEqual(readdirSync(join(cwd, ".claude", "skills")), []);
+	});
+
+	describe("entries another installer linked", () => {
+		const at = (name) => join(cwd, ".claude", "skills", name);
+		beforeEach(() => {
+			symlinkSync(join(outside, "seo"), at("seo"));
+			symlinkSync(join(outside, "photos"), at("photos"));
+			symlinkSync(join(outside, "gone"), at("security"));
+		});
+		const stillThere = () => {
+			for (const name of ["seo", "photos", "security"]) {
+				assert.ok(lstatSync(at(name)).isSymbolicLink(), name);
+			}
+			intact();
+		};
+
+		it("list, status and available show them as links", () => {
+			const list = run(["skills", "list"], cwd);
+			assert.match(list, /Active skills \(0\)/);
+			assert.match(list, /seo \(link, not managed by badi\)/);
+			assert.match(list, /photos \(link, not managed by badi\)/);
+			assert.match(list, /security \(dangling link, not managed by badi\)/);
+			for (const args of [["skills"], ["skills", "available"]]) {
+				const out = run(args, cwd);
+				assert.match(out, /\[~\].*seo +\(link, not managed by badi\)/);
+				assert.match(out, /\[~\].*security +\(dangling link, not/);
+			}
+			assert.match(run(["skills"], cwd), /~ photos \(link/);
+		});
+
+		it("add leaves them alone and says why", () => {
+			const out = run(["skills", "add", "seo", "security"], cwd);
+			assert.match(out, /= seo \(exists as a link, .*left alone\)/);
+			assert.match(out, /= security \(exists as a dangling link, /);
+			assert.doesNotMatch(out, /already active/);
+			stillThere();
+		});
+
+		it("auto-install leaves them alone as well", () => {
+			mkdirSync(join(cwd, ".claude", "skills-vault", "design"));
+			symlinkSync(join(outside, "photos"), at("design"));
+			writeFileSync(
+				join(cwd, "package.json"),
+				JSON.stringify({ dependencies: { react: "^18" } }),
+			);
+			const out = run(["skills", "auto-install", "--yes"], cwd);
+			assert.match(out, /~ design \(link, not managed by badi\)/);
+			stillThere();
+		});
+
+		it("clear says which links it left", () => {
+			run(["skills", "add", "marketing"], cwd);
+			const out = run(["skills", "clear"], cwd);
+			assert.match(out, /1 active skills reset/);
+			assert.match(out, /Links left in place:/);
+			assert.match(out, /~ seo \(link/);
+			assert.match(out, /~ security \(dangling link/);
+			assert.ok(!existsSync(at("marketing")));
+			stillThere();
+		});
 	});
 
 	it("remove takes away a linked entry, not what it points to", () => {

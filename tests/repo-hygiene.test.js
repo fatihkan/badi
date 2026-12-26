@@ -63,6 +63,11 @@ describe(".dockerignore", () => {
 			".claude/skills/content/SKILL.md",
 			".claude/skills/INDEX.md",
 			".claude/hooks/.badi-hooks-version",
+			"security-report/index.html",
+			"VULN-FINDINGS.json",
+			"VULN-FINDINGS.md",
+			"TRIAGE.json",
+			"TRIAGE.md",
 		]) {
 			assert.equal(excluded(path), true, path);
 		}

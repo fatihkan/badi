@@ -9,6 +9,12 @@
 # pull request can try to steer the reviewer, and nothing in this file prevents
 # that. Treat the result as advice, not as a gate, and require approval before
 # workflows run for outside contributors (Repo Settings → Actions → General).
+#
+# Pinning the review action fixes the action's own code only. The action installs
+# the claude command-line tool from npm without a fixed version, and runs it
+# with the pull request's files as working directory and the API key in the
+# environment. Project settings in the pull request (.claude/, CLAUDE.md,
+# .mcp.json) can therefore influence the run.
 
 name: Security Review (AI)
 

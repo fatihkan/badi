@@ -57,6 +57,8 @@ Create `.claude/commands/[name].md` in the standard format:
 
 Rules: write in English, clear and direct -- every step understandable on its own -- tool usage explicit -- failure cases covered -- a crisp output format.
 
+Safety: before every step that commits, pushes, opens a pull request, tags, publishes, deploys, deletes data, changes remote settings or uses a force option, the new command must say "show the exact command and wait for a clear yes in this conversation" -- no `allowed-tools` or `hooks` in front matter and no inline shell -- never a secret value in the file; name the environment variable instead.
+
 ## 6. Validate and Refine
 Present to the user: does it reflect the workflow correctly -- missing/wrong steps -- extra conditions/special cases -- apply the edits -- final approval.
 

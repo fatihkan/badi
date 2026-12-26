@@ -30,9 +30,11 @@ if (!existsSync(marker)) {
 	process.exit(0);
 }
 
-// A time stamp and no more: a link to a device would be read without an end.
-const compactTime =
-	readRegularFile(marker, 64)?.toString("utf-8").trim() || "unknown";
+// The marker is a file of the project, so what it says is not ours until it has
+// the form pre-compact-handoff writes: no other text gets into the session.
+const TIME_STAMP = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/;
+const said = readRegularFile(marker, 64)?.toString("utf-8").trim() ?? "";
+const compactTime = TIME_STAMP.test(said) ? said : "unknown";
 
 // Reset session counters. Only regular files reached through real
 // directories are removed: with .claude/hooks a link, the files of that name
