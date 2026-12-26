@@ -25,7 +25,7 @@ jobs:
       # the files are executed below. Raise the commit to take a newer schema.
       - name: Fetch schema
         env:
-          BADI_COMMIT: 4090b2d969af136ed2021e6e2f87cef6bdb62035
+          BADI_COMMIT: a3c7bed1ca27748699d70efe8f95a7ac0e0e6589
         run: |
           mkdir -p .ci
           curl -fsSL "https://raw.githubusercontent.com/fatihkan/badi/$BADI_COMMIT/lib/skills/schema.js" \
