@@ -17,10 +17,9 @@
     "check": "biome check . && remark . --quiet --frail",
     "check:md": "remark . --quiet --frail",
     "cli": "node bin/badi.js",
-    "docs:dev": "npx vitepress dev docs",
-    "docs:build": "npx vitepress build docs",
-    "docs:preview": "npx vitepress preview docs",
-    "prepare": "echo 'Ready'"
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs",
+    "docs:preview": "vitepress preview docs"
   },
   "keywords": [
     "claude",
@@ -52,6 +51,9 @@
   ],
   "author": "Fatih Kan",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=20.11.0"
   },
@@ -72,6 +74,10 @@
     ".claude/skills-vault/",
     ".claude/settings.json",
     ".claude/command-index.md",
+    ".claude/watchers/project-health.md",
+    ".claude/watchers/deploy-watchdog.md",
+    "dist/github-actions/",
+    "!dist/README.md",
     "CLAUDE.md",
     "README.md",
     "README.tr.md",

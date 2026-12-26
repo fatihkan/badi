@@ -6,6 +6,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,6 +71,31 @@ describe("design: init", () => {
 	it("writes to a custom path with --out", () => {
 		run(["design", "init", "--out", "custom/DESIGN.md"], { cwd: tmp });
 		assert.ok(existsSync(join(tmp, "custom", "DESIGN.md")));
+	});
+
+	it("--out may be typed through a link above the project", {
+		skip: process.platform === "win32" && "needs symlinks",
+	}, () => {
+		const project = join(tmp, "real", "project");
+		mkdirSync(join(tmp, "real", "outside"), { recursive: true });
+		mkdirSync(project);
+		symlinkSync(join(tmp, "real"), join(tmp, "alias"));
+		symlinkSync(join(tmp, "real", "outside"), join(project, "link"));
+		const init = (...rel) =>
+			run(["design", "init", "--out", join(tmp, "alias", ...rel)], {
+				cwd: project,
+			});
+		init("project", "docs", "D.md");
+		assert.ok(existsSync(join(project, "docs", "D.md")));
+		assert.throws(() => init("project", "link", "D.md"), {
+			status: 1,
+			stderr: /link is a symbolic link/,
+		});
+		assert.throws(() => init("outside", "D.md"), {
+			status: 1,
+			stderr: /outside project root/,
+		});
+		assert.ok(!existsSync(join(tmp, "real", "outside", "D.md")));
 	});
 
 	it("rejects an existing file without --force", () => {

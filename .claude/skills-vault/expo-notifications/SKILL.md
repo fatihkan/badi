@@ -3,7 +3,7 @@ name: expo-notifications
 description: expo-notifications setup, push tokens, FCM + APNs credentials, categories, scheduled notifications, channels, and the permission flow. Triggers on expo-notifications, push notification, fcm, apns, push token, notification permission, notification channel, notification category, action button, scheduled notification, local notification, badge, silent push.
 license: MIT
 compatibility: Works with Claude Code
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: badi
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/expo-notifications

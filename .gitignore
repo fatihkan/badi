@@ -72,6 +72,8 @@ _bootstrap/badi-skills/.git/
 /VULN-FINDINGS.md
 /TRIAGE.json
 /TRIAGE.md
+/security-report/
 
-# Local-only competitor positioning analysis (never published)
-.claude/workspace/launch/ANALYSIS-addy-agent-skills.md
+# Local-only analysis notes (never published). The rule does not affect a note
+# that is already tracked.
+.claude/workspace/**/ANALYSIS-*.md

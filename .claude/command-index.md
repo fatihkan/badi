@@ -48,7 +48,7 @@
 | `/conv-commit` | Conventional commit helper command. Reads staged files, suggests type/scope/message, and validates. |
 | `/debt-map` | Technical debt mapping command. Systematically detects and prioritizes technical debt in the codebase. |
 | `/deploy` | Deployment checklist. Verifies all pre-deployment requirements and produces a readiness report. |
-| `/deps-update` | Safe dependency update analysis. Patch/minor/major categorization with optional automatic patch application. |
+| `/deps-update` | Safe dependency update analysis. Patch/minor/major categorization. Reports by default; applies updates only after a yes. |
 | `/dns-audit` | DNS record audit command. Checks A/AAAA/MX/TXT/SPF/DMARC/CAA records and scores email security. |
 | `/docker-lint` | Dockerfile best-practice checks. Security, size, and reproducibility warnings. |
 | `/docs-audit` | Documentation audit command. Evaluates completeness, freshness, and quality of technical documentation. |
@@ -71,7 +71,7 @@
 | `/secret-scan` | Project-wide secret/credential scan command. AWS/GCP/GitHub/npm/Stripe/OpenAI/Anthropic keys, JWTs, database URIs, private keys. |
 | `/security-scan` | Security scan. Searches the codebase and dependencies for vulnerabilities and produces a severity-ranked report. |
 | `/seo` | SEO audit command. Website SEO analysis, meta tag checks, sitemap validation, and speed assessment. |
-| `/ship` | Ship command. Runs the pre-flight gate, decides the version bump, assembles the changelog, and opens the PR via the release-manager agent. Nothing ships unless the gate is green. |
+| `/ship` | Ship command. Runs the pre-flight gate, decides the version bump, assembles the changelog, and opens the PR via the release-manager agent. Nothing ships unless the gate is green and the user has said yes. |
 | `/spec-check` | Specification conformance command. Audits the current code against SPECIFICATION.md, detecting feature gaps and scope drift. |
 | `/ssl-check` | SSL certificate analysis command. Checks certificate validity, TLS version, and cipher strength for a domain. |
 | `/tasks` | Dependency-aware task sequencing command. Turns a plan/spec into an ordered, parallel-executable tasks.md (`[P]` markers → Workflow `parallel()`) and runs it — the execution layer between `/eng-review` and the work. |

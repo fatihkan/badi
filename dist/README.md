@@ -59,10 +59,10 @@ After the tap/bucket exist, the release workflow auto-updates them on every npm 
 
 - `security-review.yml` — Wraps Anthropic's official [`anthropics/claude-code-security-review`](https://github.com/anthropics/claude-code-security-review) action; runs automatic AI semantic security review on PRs.
 
-Kurulum:
+Setup:
 ```bash
 badi security init --ci   # creates .github/workflows/security-review.yml
-# Sonra: Repo Settings → Secrets → ANTHROPIC_API_KEY ekle
+# Then: Repo Settings → Secrets → add ANTHROPIC_API_KEY
 ```
 
 Workflows are triggered by `pull_request` (head SHA), **NOT `pull_request_target`** — for prompt-injection hardening.

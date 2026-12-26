@@ -21,7 +21,7 @@
   <img src="https://img.shields.io/badge/node-%3E%3D20.11-00d4ff?style=flat-square" alt="node" />
 </p>
 
-**Anthropic Claude Code, Cursor ve Gemini CLI icin is akisi yonetim CLI'i** — **Claude Opus 4.7** ve **Sonnet 4.6** uyumlu. **30 AI subagent**, **84 slash komut** (profil bazli core/dev/content/pentest yonetimi, v1.26+), **14 otomatik hook** ve **62 opt-in skill kategorisi** (25 genel + 25 pentest-* advisory/defensive, v1.25+ + 12 expo-* mobile dev lifecycle, v1.27+) ile **prompt-bilinen otomatik router** (v1.20+) icerir. OWASP Top 10 tarama, code review, icerik uretimi, mobile/web SEO, App Store pazar arastirmasi (`wishlist` + `gaps` analizi). Tekrarlayan is akislarinda token tuketimini **~%96** azaltir. **v1.12+** ile multi-harness destegi — ayni `.claude/` agaci Cursor ve Gemini CLI hedeflerine derlenir. **v1.16+** CodeQL sertlesmesi (TLS strict-first, DOM bazli HTML parse, URL hostname dogrulamasi).
+**Anthropic Claude Code, Cursor, Gemini CLI, Windsurf, AGENTS.md ve Qwen Code icin is akisi yonetim CLI'i** — **Claude Opus 4.7** ve **Sonnet 4.6** uyumlu. **30 AI subagent**, **86 slash komut** (profil bazli core/dev/content/pentest yonetimi, v1.26+), **14 otomatik hook** ve **63 opt-in skill kategorisi** (26 genel + 25 pentest-* advisory/defensive, v1.25+ + 12 expo-* mobile dev lifecycle, v1.27+) ile **prompt-bilinen otomatik router** (v1.20+) icerir. OWASP Top 10 tarama, code review, icerik uretimi, mobile/web SEO, App Store pazar arastirmasi (`wishlist` + `gaps` analizi). Tekrarlayan is akislarinda token tuketimini **~%96** azaltir. **v1.12+** ile multi-harness destegi — ayni `.claude/` agaci Cursor, Gemini CLI, Windsurf, AGENTS.md ve Qwen Code hedeflerine derlenir. **v1.16+** CodeQL sertlesmesi (TLS strict-first, DOM bazli HTML parse, URL hostname dogrulamasi).
 
 ## Demo
 
@@ -42,7 +42,7 @@
 /plugin install badi@badi-marketplace
 ```
 
-**npm CLI olarak (tam ozellik seti: 30 ajan · 84 komut (profil yonetimi v1.26+) · 14 hook · 62 opt-in skill kategorisi + auto-router)**:
+**npm CLI olarak (tam ozellik seti: 30 ajan · 86 komut (profil yonetimi v1.26+) · 14 hook · 63 opt-in skill kategorisi + auto-router)**:
 
 ```bash
 npx @fatihkan/badi init                    # interaktif harness secim menusu
@@ -69,23 +69,26 @@ cmd'de Turkce/UTF-8 cikti icin bir defa `chcp 65001` calistir veya Windows Termi
 
 | Harness | Kurallar | Komutlar | MCP | Subagents | Hooks | Skills |
 |---------|:--------:|:--------:|:---:|:---------:|:-----:|:------:|
-| Claude Code | `CLAUDE.md` | 77 | `.mcp.json` | 22 | 13 | 25 |
-| Cursor | `.cursor/rules/badi-main.mdc` | 77 | `.cursor/mcp.json` | — | — | — |
+| Claude Code | `CLAUDE.md` | 86 | `.mcp.json` | 30 | 14 | 63 |
+| Qwen Code (v1.37+) | `QWEN.md` | 86 | `.qwen/settings.json` | 30 | 14 | — |
+| Cursor | `.cursor/rules/badi-main.mdc` | 86 | `.cursor/mcp.json` | — | — | — |
 | Gemini CLI | `GEMINI.md` (birlesik) | inline | `.gemini/settings.json` | — | — | — |
+| Windsurf (v1.30+) | `.windsurfrules` (birlesik) | inline | — | — | — | — |
+| AGENTS.md (v1.30+) | `AGENTS.md` (birlesik) | inline | — | — | — | — |
 
-Claude kaynak (canonical). Cursor ve Gemini adapter'lari ayni `.claude/` dizininden derler. Hedef harness'in desteklemedigi bilesenler (Cursor: hooks/skills/subagents; Gemini: komutlar + digerleri) `badi init` ciktisinda `skippedComponents` raporunda gorunur.
+Claude kaynak (canonical). Diger bes adapter ayni `.claude/` dizininden derler; hook'lari Claude disinda yalnizca Qwen Code tasir. Hedef harness'in desteklemedigi bilesenler (ornegin Cursor: hooks/skills/subagents) `badi init` ciktisinda `skippedComponents` raporunda gorunur.
 
 ## Ne Sunar?
 
 | Ozellik | Detay |
 |---------|-------|
-| **30 Uzman Ajan ve 84 Komut** | Guvenlik tarayicidan performans profiler'a kadar; profil bazli filtreleme (core/dev/content/pentest) v1.26+ |
-| **14 Otomatik Hook ve 62 Skill Kategorisi** | Branch koruma, yedekleme, OWASP Top 10 taramasi, 9 Frontend Taste varyanti, prompt-bilinen auto-router (v1.20+), pentest-* aile (v1.25+ advisory/defensive), expo-* aile (v1.27+ mobil dev lifecycle), command routing (v1.26+) |
-| **Multi-harness destegi (v1.12+)** | Claude Code, Cursor, Gemini CLI — ayni `.claude/` kaynagi, farkli hedefler |
+| **30 Uzman Ajan ve 86 Komut** | Guvenlik tarayicidan performans profiler'a kadar; profil bazli filtreleme (core/dev/content/pentest) v1.26+ |
+| **14 Otomatik Hook ve 63 Skill Kategorisi** | Branch koruma, yedekleme, OWASP Top 10 taramasi, 9 Frontend Taste varyanti, prompt-bilinen auto-router (v1.20+), pentest-* aile (v1.25+ advisory/defensive), expo-* aile (v1.27+ mobil dev lifecycle), command routing (v1.26+) |
+| **Multi-harness destegi (v1.12+)** | Claude Code, Cursor, Gemini CLI, Windsurf, AGENTS.md, Qwen Code — ayni `.claude/` kaynagi, 6 hedef |
 | **Kapsamli Test Paketi** | CLI entegrasyon, harness adapter, schema/bundler/publish, watcher/scheduler, market, tasarim, profil yonetimi, hook fail-safe, secret-scan sertlestirme (guncel sayi icin [README.md](README.md)) |
 | **TR/EN Icerik Motoru** | Sablon mirasi ile post, thread, bulten, podcast, case-study uretimi |
 | **WordPress + SEO + ASO + Mobile Modulleri** | WP-CLI/REST, 20+ SEO kontrolu, App Store + Play Store, crash/deeplink/OTA iskelesi |
-| **Modular Mimari** | 22 komut modulu, `lib/harnesses/` adapter katmani, ~6MB `.claude/` agaci |
+| **Modular Mimari** | 38 komut modulu, `lib/harnesses/` adapter katmani, ~6MB `.claude/` agaci |
 | **Acik Kaynak (MIT)** | Topluluk odakli ve seffaf lisanslama modeli |
 
 ## Hizli Baslangic
@@ -164,7 +167,7 @@ Skill aktifken `/start` veya yeni oturumda Claude Code SKILL.md govdesini yukler
 
 ### Profil Bazli Komutlar + Komut Router (v1.26+)
 
-Ayni opt-in felsefesi 77 slash komuta uygulandi. Profil sec (`core`, `dev`, `content`, `pentest`, `all`) — `.claude/commands/` fiziksel olarak filtrelenir; canonical store `.claude/commands-vault/` altinda durur. Router prompt'lari komut aciklamalarina karsi da puanlar ve hafif bir hint blob'u uretir — skill router hook'u her iki router'i otomatik cagirir.
+Ayni opt-in felsefesi 86 slash komuta uygulandi. Profil sec (`core`, `dev`, `content`, `pentest`, `all`) — `.claude/commands/` fiziksel olarak filtrelenir; canonical store `.claude/commands-vault/` altinda durur. Router prompt'lari komut aciklamalarina karsi da puanlar ve hafif bir hint blob'u uretir — skill router hook'u her iki router'i otomatik cagirir.
 
 ```bash
 # Profil yonetimi
@@ -228,13 +231,13 @@ Sifir disa bagimlilik (JSON-RPC over stdio, ~100 LOC). Tool seti auto-router'i k
 
 ### Icerik Uretimi
 ```bash
-badi icerik basla                         # Sabah seansi
-badi icerik post "konu" --lang tr,en      # TR/EN paralel uretim
-badi icerik karousel "5 ipucu"            # Karousel sablonu
-badi icerik video "tutorial"              # Video senaryo
-badi icerik ara "uretkenlik"              # Arsiv arama
-badi icerik perf --trend                  # Performans takibi
-badi icerik kapat                         # Gun sonu ozet
+badi content start                        # Sabah seansi
+badi content post "konu" --lang tr,en     # TR/EN paralel uretim
+badi content carousel "5 ipucu"           # Karousel sablonu
+badi content video "tutorial"             # Video senaryo
+badi content search "uretkenlik"          # Arsiv arama
+badi content perf --trend                 # Performans takibi
+badi content close                        # Gun sonu ozet
 ```
 
 ### WordPress Yonetimi (v1.4+)
@@ -263,7 +266,8 @@ badi mobile assets icon ./logo-1024.png              # 40+ boyut rehberi
 badi taste                          # 9 tasarim varyantini listele
 badi taste show default             # Bir varyantin tam SKILL.md'sini yazdir
 badi taste prompt brutalist         # Ornek tetikleme prompt'u
-badi taste status                   # Kurulum durumu (9/9 varyant)
+badi taste status                   # badi paketindeki varyantlar; bu projede etkin mi?
+badi skills add frontend-taste      # Bu projede etkinlestir
 ```
 
 Claude Code'un jenerik "AI gibi goruken" UI uretmesini engelleyen 9 adet varyant:
@@ -296,7 +300,7 @@ badi aso screenshots 284882215           # Uygulamaya ozel varlik analizi (v1.11
 badi aso keywords 284882215              # Keyword analizi
 badi aso compete 284882215 310633997     # Rakip karsilastirma
 badi aso metadata appstore               # Karakter limit rehberi
-badi icerik release-notes --platform ios --version 2.0.0 --lang tr,en
+badi content release-notes --platform ios --version 2.0.0 --lang tr,en
 ```
 
 ### SEO (v1.11'de genisledi)
@@ -312,13 +316,13 @@ badi seo compare https://a.com https://b.com  # Yan yana SEO karsilastirma (v1.1
 
 ### Icerik Sablonlari (v1.11'de genisledi)
 ```bash
-badi icerik post "lansman"               # Sosyal post (3 varyasyon)
-badi icerik karousel "5 ipucu"           # Instagram/LinkedIn karousel
-badi icerik video "30s demo"             # Video senaryo (hook → akis → CTA)
-badi icerik newsletter "haftalik"        # E-posta bulteni (v1.11+)
-badi icerik podcast "bolum 1"            # Podcast episode + show notes (v1.11+)
-badi icerik thread "10 ipucu"            # X/LinkedIn 10-post thread (v1.11+)
-badi icerik case-study "acme"            # Musteri basari hikayesi (v1.11+)
+badi content post "lansman"              # Sosyal post (3 varyasyon)
+badi content carousel "5 ipucu"          # Instagram/LinkedIn karousel
+badi content video "30s demo"            # Video senaryo (hook → akis → CTA)
+badi content newsletter "haftalik"       # E-posta bulteni (v1.11+)
+badi content podcast "bolum 1"           # Podcast episode + show notes (v1.11+)
+badi content thread "10 ipucu"           # X/LinkedIn 10-post thread (v1.11+)
+badi content case-study "acme"           # Musteri basari hikayesi (v1.11+)
 ```
 
 ### Mobile (v1.11'de genisledi)
@@ -467,14 +471,14 @@ badi skills add security-check pentest-threat-model
 
 ```bash
 badi init [--target DIR] [--force] [--dry-run] [--harness ID]  # Proje yapilandir (v1.12+: harness menusu)
-badi update [--target DIR] [--force] [--harness ID]            # Yeni dosyalari ekler, hook script'lerini gunceller
+badi update [--target DIR] [--force] [--harness ID]            # Yeni dosyalari ekler, hook script'lerini ve eski hook kayitlarini gunceller
 badi doctor [--target DIR] [--harness ID]                      # Kurulum dogrula (kurulu harness'lari otomatik bulur)
 badi list [--agents|--commands|--hooks|--skills]     # Bilesen listele
 badi plugin [install|remove|list]                    # Plugin yonet
 badi stats [--week|--month|--habits|--export csv]    # Kullanim analitikleri
 badi completion [bash|zsh|fish]                      # Kabuk tamamlama
 badi schedule [add|list|remove|check]                # Hatirlaticilar
-badi icerik [post|karousel|video|gorsel|takvim|marka|ara|sablon|perf|newsletter|podcast|thread|case-study]
+badi content [post|carousel|video|visual|calendar|brand|search|template|perf|newsletter|podcast|thread|case-study]
 badi wp [add|list|remove|status|plugins|themes|update|security]   # v1.4+
 badi seo [audit|meta|sitemap|speed|backlinks|rank|compare]        # v1.4+ (backlinks/rank/compare v1.11+)
 badi aso [audit|playstore|keywords|metadata|review|reviews|compete|screenshots|search]  # v1.5+ (playstore/reviews v1.11+)
@@ -489,31 +493,34 @@ badi ai [token|prompt-test|memory-diff|review|translate]          # v1.8+
 badi dev [deps|bundle|docker-lint|env-check|api-test]             # v1.8+
 ```
 
-## Ajanlar (21)
+## Ajanlar (30)
 
 | Kategori | Ajanlar |
 |----------|---------|
 | **Yazilim** | auditor, security-scanner, performance-profiler, test-strategist, api-designer, migration-pilot, code-generator, refactoring-advisor, architecture-advisor, project-architect |
 | **Teshis** | archaeologist, error-whisperer, unsticker, yak-shave-detector, debt-collector |
-| **Icerik** | content-creator, visual-director |
+| **Icerik ve Tasarim** | content-creator, visual-director, tasarim-kurator |
+| **Strateji ve Operasyon** | product-strategist, engineering-manager, release-manager, qa-lead, ads-strategist, market-researcher, seo-strategist, data-analyst |
 | **Destek** | coach, onboarding-sherpa, pr-ghostwriter, rubber-duck |
 
 ## Dizin Yapisi
 
 ```
-bin/badi.js            Giris noktasi (157 satir)
-lib/                   17 ESM modul
+bin/badi.js            Giris noktasi (ince dagitici)
+lib/                   16 ust duzey ESM modul
   cli.js               Paylasilan araclar (chalk, figlet, VERSION)
-  commands/            11 komut modulu (init, update, doctor, list,
+  commands/            38 komut modulu (init, update, doctor, list,
                        plugin, icerik, stats, completion, schedule,
                        wp, seo)
-  templates/           TR/EN sablon uretecleri
+  harnesses/           Harness adapter'lari (6)
+  templates/           Sablon uretecleri
   icerik-helpers.js    Arama, benzerlik, frontmatter
 .claude/
-  agents/              22 uzman ajan
-  commands/            50 is akisi komutu
-  hooks/               12 otomasyon hook'u
-  skills/              22 kategori + 48 guvenlik skill
+  agents/              30 uzman ajan
+  commands/            86 is akisi komutu (profile gore filtrelenen etkin set)
+  commands-vault/      86 komut, canonical store
+  hooks/               14 otomasyon hook'u
+  skills-vault/        63 skill kategorisi (26 genel + 25 pentest + 12 expo)
   references/          8 proje rehberi
   workspace/           Icerik dosyalari, gorev panosu
   settings.json        Hook konfigurasyonu
@@ -538,9 +545,8 @@ cd badi && npm install && npm link
 
 ### Gereksinimler
 
-- **Node.js 18+** ([indir](https://nodejs.org))
+- **Node.js 20.11+** ([indir](https://nodejs.org))
 - **Claude Code** CLI ([kurulum](https://docs.anthropic.com/en/docs/claude-code))
-- **jq** (hook'lar icin: `brew install jq`)
 
 ### Kabuk Tamamlama
 
@@ -554,18 +560,28 @@ badi completion fish > ~/.config/fish/completions/badi.fish
 
 ### `bash: .claude/hooks/guard-bash.sh: No such file or directory`
 
-`.claude/settings.json`'da hook tanimli ama dosya eksik. Cozum:
+`.claude/settings.json` eski bir badi ile yazilmis ve hala `.sh` hook'larini cagiriyor; bunlar artik Node script'i (`.mjs`). Cozum:
 
 ```bash
-badi update          # Eksik dosyalari ekler, hook script'lerini gunceller, gerisini korur (onerilen)
-badi doctor          # 14 hook mevcut mu ve kurulu badi ile ayni mi dogrulayin
+badi update          # Hook script'lerini ve kayitlarini onarir (onerilen)
+badi doctor          # 14 hook mevcut, guncel ve kayitli mi dogrulayin
 ```
+
+`badi update` eksik dosyalari ekler, hook script'lerini gunceller ve eski bir badi'nin `.claude/settings.json`'a yazdigi hook komutlarini, `SessionStart` matcher'larini ve timeout'lari yeniden yazar. Onceki kopyalari `.claude/backups/hooks-before-update-<tarih>-<saat>/` altina kaydeder ve her degisikligi listeler. Kurulu skill'lerin `allowed-tools` satirini da, eski bir badi'nin gonderdigiyle birebir ayniysa daraltir. Diger dosyalar oldugu gibi kalir. Sonrasinda yeni bir Claude Code oturumu acin.
+
+`badi doctor`, bir ayar dosyasi hala eski bir `.sh` hook'unu cagiriyorsa basarisiz olur; goreli hook komutlari, hic eslesmeyen `SessionStart` matcher'lari, eski timeout'lar, Bash araci icin kaydedilmemis guard'lar, her komutu durduramayan guard'lar (`async`, `asyncRewake`, bir `if` alani ya da bir saniyenin altinda timeout), `disableAllHooks` ve genis arac izni veren etkin skill'ler icin uyarir. `settings.local.json` girdileri ve badi'nin yazmadigi komutlar elle duzeltilir; orada eski `.sh` girdileri kaldikca `badi update` 1 ile cikar.
 
 Hala sorun varsa:
 ```bash
+badi update --force  # badi'nin kurdugu diger dosyalari da, burada kurulu her arac icin yeniden yazar
 badi init --force    # Zorla yeniden kurar (ozel degisiklikler kaybolur)
-chmod +x .claude/hooks/*.sh  # Executable izin yoksa
 ```
+
+`update --force` once `.claude/settings.json`, `CLAUDE.md`, `.qwen/settings.json`, `QWEN.md` ve degisen hook script'lerini `.claude/backups/` altina kaydeder (`.claude` dizini olmayan bir projede kaydetmez). Gonderilen diger dosyalardaki degisiklikler kaydedilmez: komutlar, ajanlar, vault'lar, `AGENTS.md`, `GEMINI.md`, `.windsurfrules` ve Cursor ile Qwen Code'un komut, kural ve ajan dosyalari. Once kendi duzenlemelerinizi commit edin. `--dry-run` neyin degistirilecegini listeler, `--harness <id>` guncellemeyi tek bir aracla sinirlar. `memory.md`, `knowledge-base.md`, `workspace/` ve `plugins/` korunur.
+
+### `... is a symbolic link; badi does not follow links inside a project`
+
+badi bir projedeki symlink uzerinden yazmaz, silmez ve kopyalamaz; link proje icinde kalsa da. `badi agent`, `plugin`, `commands`, `content` ve `kb` gibi proje dosyalarini listeleyen ya da okuyan komutlarin cogu da linkleri reddeder. Belirtilen yere gercek bir dizin ya da dosya koyup komutu yeniden calistirin.
 
 ### `badi: command not found`
 
@@ -576,9 +592,8 @@ npx @fatihkan/badi doctor         # Kurulumsuz kullanim
 ```
 
 ### Hook izin hatasi
-```bash
-chmod +x .claude/hooks/*.sh
-```
+
+Hook'lar `node <dosya>` olarak calisir, executable izni gerekmez. Bir `.sh` dosyasindaki izin hatasi, eski bir kaydin hala durdugunu gosterir; `badi update` calistirin.
 
 ### Node surumu hatasi
 Badi >= Node 20.11 gerektirir:
@@ -595,7 +610,7 @@ mv .claude/settings.json .claude/settings.json.bak
 
 ```bash
 npm install
-npm test           # 1939 test, 316 suite
+npm test           # 2950 test, 445 suite
 npm run lint       # Biome ile kod kalitesi
 npm run format     # Biome ile formatlama
 ```
@@ -604,7 +619,7 @@ npm run format     # Biome ile formatlama
 
 | Surum | Icerik |
 |-------|--------|
-| **v1.39.0** | **Hook, watcher, plan ve audit tarafinda guvenlik sertlestirmesi.** `guard-bash` ve `branch-guard` artik komutu bir shell gibi de okur; ayni yikici komutun baska yazimlari da reddedilir ve bir push yalnizca acik branch'e gore degil, hedefine gore degerlendirilir. Bagimlilik audit'i proje disinda izole bir kopyada calisir; calismamis bir audit artik temiz gorunmez. Plan onayi kullanicinin config dizinine yazilir ve planin icerigine baglanir; kurulu watcher'lar incelenen icerige sabitlenir. `badi update` hook script'lerini guncel tutar. **Yukseltmeden sonra, var olan her projede bir kez:** `badi update` calistirin, planlari yeniden onaylayin, watcher'lari yeniden kurun. v1.28-v1.38 ve tum davranis degisiklikleri icin: [CHANGELOG.tr.md](CHANGELOG.tr.md). 1335 → 1939 test. |
+| **v1.39.0** | **Hook, watcher, plan ve audit tarafinda guvenlik sertlestirmesi.** `guard-bash` ve `branch-guard` artik komutu bir shell gibi de okur; ayni yikici komutun baska yazimlari da reddedilir ve bir push yalnizca acik branch'e gore degil, hedefine gore degerlendirilir. Bagimlilik audit'i proje disinda izole bir kopyada calisir; calismamis bir audit artik temiz gorunmez. Plan onayi kullanicinin config dizinine yazilir ve planin icerigine baglanir; kurulu watcher'lar incelenen icerige sabitlenir. `badi update` hook script'lerini guncel tutar ve `settings.json`'daki eski hook kayitlarini onarir; badi bir projedeki symlink'ler uzerinden yazmaz; skill'ler salt okunur on onayla gelir. **Yukseltmeden sonra, var olan her projede bir kez:** `badi update` calistirin, planlari yeniden onaylayin, watcher'lari yeniden kurun; var olan komut ve ajanlari yalnizca `badi update --force` yeniler ve bunlarin kopyasini saklamaz. v1.28-v1.38 ve tum davranis degisiklikleri icin: [CHANGELOG.tr.md](CHANGELOG.tr.md). 1335 → 2950 test. |
 | **v1.27.0** | **`expo-*` skill ailesi (12 kategori, advisory) + hook defensive fail-safe (#162).** Expo + React Native mobil gelistirme yasam dongusu: `expo-orchestrator` + `expo-router` + EAS uclu (build/submit/update) + `expo-config-plugin` + `expo-prebuild` + `expo-modules` + `expo-dev-client` + `expo-notifications` + `expo-app-config` + `expo-troubleshooting`. Her skill advisory only — Badi yapilandirma, komut sirasi ve trade-off rehberlik eder; gercek build/submit/update kullanici tarafindan calistirilir. Stack-map: 6 yeni detection entry (`eas.json`, `expo-router`, `expo-modules`, `expo-notifications`, `expo-dev-client`, `expo-config-plugin`); mevcut `expo` entry genisledi. 13 hook'a defensive `uncaughtException`/`unhandledRejection` handler eklendi (exit 0; `BADI_HOOK_DEBUG=1` opt-in stderr). 805 → 868 test (+53 hook fail-safe). |
 | **v1.26.0** | **Profil bazli komut yonetimi + prompt-aware komut routing.** Yeni `.claude/commands-vault/` canonical store (77 komut); `badi commands migrate / profile <core\|dev\|content\|all> / restore` aktif komutlari profile gore filtreler (core 21 / dev 39 / content 17 / pentest 0). Top 10 sisman komut slim'lendi (~%24 token / %45 satir azalisi, bilgi kaybi yok). Yeni `badi commands route "<prompt>"` + `--inject` flag; `skill-router.mjs` hook hem skills hem commands router'i cagiriyor. 774 → 805 test. |
 | **v1.25.0** | **pentest-* skill ailesi (25 kategori, advisory/defensive).** Yetkili penetration-testing engagement disiplini vault'a eklendi: orchestrator + engagement + recon + web + api + bizlogic + bugbounty + ad + cloud + mobile + wireless + cicd + social + llm + privesc + credentials + threat-model + detection + forensics + malware + stig + report + ctf + exploit-chain + opsec-evidence. Live exploit / payload / C2 acikca disarida — metodoloji, output analiz, detection rule, raporlama. 0xSteph/pentest-ai-agents (MIT) engagement disiplini esin kaynagi (scope-guard, OPSEC QUIET/MODERATE/LOUD, hard refusal). 768 → 774 test. |

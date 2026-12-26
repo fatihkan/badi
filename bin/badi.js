@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
 import { chalk, showBanner, showVersion } from "../lib/cli.js";
-import { emit } from "../lib/observability/event-emitter.js";
+import { emit, errorLabel } from "../lib/observability/event-emitter.js";
 import { checkForUpdate, showUpdateBanner } from "../lib/update-check.js";
+import { printableLines, printableMessage } from "../lib/watchers/printable.js";
 
 function showHelp() {
 	showBanner();
@@ -12,7 +13,7 @@ function showHelp() {
 	console.log(chalk.bold("Commands:"));
 	console.log(`  ${chalk.cyan("init")}      Configure the project with Badi`);
 	console.log(
-		`  ${chalk.cyan("update")}    Add new files and keep the hook scripts current (preserves other files)`,
+		`  ${chalk.cyan("update")}    Add new files, keep the hook scripts and their registration current`,
 	);
 	console.log(`  ${chalk.cyan("doctor")}    Validate the Badi installation`);
 	console.log(`  ${chalk.cyan("list")}      List available components`);
@@ -148,10 +149,16 @@ function showHelp() {
 	console.log("");
 	console.log(chalk.bold("Update Options:"));
 	console.log(
-		"  (no option)           Add new files, keep the hook scripts current",
+		"  (no option)           Add new files, keep the hook scripts current, bring old hook",
 	);
 	console.log(
-		"  --force               Also overwrite commands, agents and settings.json",
+		"                        commands in settings.json up to date (a copy is saved)",
+	);
+	console.log(
+		"  --force               Also overwrite commands, agents, settings.json and CLAUDE.md",
+	);
+	console.log(
+		"                        (copies of the last two are saved in .claude/backups/)",
 	);
 	console.log(
 		"                        (memory, workspace, knowledge-base files are preserved)",
@@ -169,7 +176,12 @@ function showHelp() {
 	console.log("  --mcp            MCP server usage (v1.29+, transcript-based)");
 	console.log("");
 	console.log(chalk.bold("Doctor Subcommands (v1.28+):"));
-	console.log("  badi doctor                 Audit the full Badi installation");
+	console.log(
+		"  badi doctor                 Audit the full Badi installation, including",
+	);
+	console.log(
+		"                              whether settings.json runs the current hooks",
+	);
 	console.log("  badi doctor help            Help-drift checker (for CI)");
 	console.log("    --format json             JSON output (for CI parsing)");
 	console.log(
@@ -221,7 +233,7 @@ function showHelp() {
 	console.log("");
 	console.log(chalk.bold("Plugin Options:"));
 	console.log(
-		"  badi plugin install <source>   Install a plugin (git URL or npm package)",
+		"  badi plugin install <source>   Install from git (npm: stores the .tgz, not unpacked)",
 	);
 	console.log("  badi plugin remove <name>      Remove a plugin");
 	console.log("  badi plugin list               List installed plugins");
@@ -386,7 +398,9 @@ function showHelp() {
 		"  badi taste show default     # Print the default variant's SKILL.md",
 	);
 	console.log("  badi taste prompt brutalist # Trigger example");
-	console.log("  badi taste status           # Install status (9/9)");
+	console.log(
+		"  badi taste status           # Variants in this package, active here or not",
+	);
 	console.log("");
 	console.log(chalk.bold("Publish Commands (v1.11+):"));
 	console.log("  badi publish check                # pre-publish check");
@@ -477,7 +491,7 @@ async function main() {
 
 	const loader = commands[command];
 	if (!loader) {
-		console.error(chalk.red(`Unknown command: ${command}`));
+		console.error(chalk.red(`Unknown command: ${printableMessage(command)}`));
 		console.error(`Run ${chalk.cyan('"badi --help"')} for help.`);
 		process.exit(1);
 	}
@@ -513,7 +527,7 @@ async function main() {
 			emit("badi.command.failed", {
 				cmd: command,
 				duration_ms: Date.now() - startMs,
-				error_message: e?.message || String(e),
+				error: errorLabel(e),
 				exit_code: 1,
 			});
 		}
@@ -523,7 +537,7 @@ async function main() {
 
 main()
 	.catch((e) => {
-		console.error(chalk.red(`Error: ${e.message}`));
+		console.error(chalk.red(`Error: ${printableLines(e.message)}`));
 		process.exit(1);
 	})
 	.finally(() => {

@@ -1,0 +1,726 @@
+## Ordinary commands for tests/guard-patterns.test.js, one per line: what people
+## type all day. Neither guard may refuse one of them. Never executed. "⏎" is a
+## line break inside a command.
+
+git push
+git push origin feature/x
+git push -u origin feature/x
+git push --set-upstream origin feature/x
+git push -u origin HEAD
+git push origin HEAD
+git push origin feature/x feature/y
+git push origin --tags
+git push --tags
+git push --follow-tags
+git push origin v1.2.0
+git push origin main --tags
+git push origin main
+git push origin refs/tags/v1.2.0
+git push -q origin feature/x
+git push -v --dry-run origin feature/x
+git push origin --delete feature/old
+git push origin :feature/old
+git push -o ci.skip origin feature/x
+git push --no-verify origin feature/x
+git push origin feature/fix-main
+git push origin HEAD:feature/x
+git push upstream feature/x:feature/y
+git tag v1.2.0
+git tag -a v1.2.0 -m "release 1.2.0"
+git tag -d v1.2.0
+git fetch
+git fetch --all --prune
+git fetch origin main:main
+git fetch origin +refs/pull/12/head:pr-12
+git pull --rebase
+git pull --ff-only origin main
+git rebase main
+git rebase origin/main
+git rebase --continue
+git rebase --abort
+git rebase -x 'npm test' main
+git merge --no-ff feature/x
+git merge --abort
+git checkout -b feature/new
+git checkout feature/x
+git checkout -- README.md
+git checkout main -- package.json
+git switch -c feature/new
+git switch main && git pull
+git switch feature/x && git status
+git switch -c feature/y && git add -A && git commit -m "feat: y"
+git branch -D feature/old
+git branch --merged main
+git branch -f backup HEAD
+git reset HEAD~1
+git reset --soft HEAD~1
+git reset -- README.md
+git restore --staged .
+git stash push -m wip
+git stash pop
+git stash drop
+git clean -n
+git clean -nd
+git clean -f build.log
+git rm README.old
+git rm -r docs/old
+git rm --cached -r node_modules
+git rm -r --cached .
+git cherry-pick abc1234
+git revert HEAD
+git log --oneline -20
+git log --grep force --all
+git log origin/main..HEAD --format='%h %s'
+git diff --stat main...HEAD
+git show HEAD:package.json
+git blame -L 1,20 README.md
+git worktree add ../wt feature/x
+git worktree remove ../wt
+git worktree remove --force ../wt
+git submodule update --init --recursive
+git submodule foreach 'git status'
+git config user.name x
+git config alias.st status
+git -C dist status
+git remote -v
+git bisect run npm test
+git rev-parse --show-toplevel
+rm a.txt
+rm -f a.txt
+rm -f dist/*.map
+rm -r dist
+rm -r build dist
+rm -ri old
+rm -v a.txt b.txt
+rm -f "$TMPDIR/x.log"
+rm -r "$TMPDIR/scratch"
+rm -- -odd-name
+rmdir empty
+find . -name '*.log' -delete
+find . -name '*.pyc' -exec rm -f {} +
+find . -name '*.tmp' -print0 | xargs -0 rm -f
+ls *.bak | xargs rm
+trash dist
+docker rm -f web
+docker rm -fv web
+docker volume rm data
+docker compose rm -fsv web
+docker image prune -f
+docker system prune -af
+kubectl delete pod web-0
+aws s3 rm s3://bucket/prefix --recursive
+npm rm lodash
+curl https://example.invalid
+curl -o x.tgz https://example.invalid/x.tgz
+curl -O https://example.invalid/x.tgz
+curl -fsSLO https://example.invalid/x.tgz && tar xzf x.tgz
+curl -sSL https://example.invalid/x > install.sh
+curl -s https://example.invalid/x.json | jq .
+curl -s https://example.invalid/x.json | jq -r '.key' > out.txt
+curl -s https://example.invalid | grep title
+curl -s https://example.invalid | head -20
+curl -s https://example.invalid | tee page.html | wc -l
+curl -sL https://example.invalid/x.tgz | tar xz -C dist
+curl -s https://example.invalid/x.json | python3 -m json.tool
+curl -s https://example.invalid/x.js | node -e 'process.stdin.pipe(process.stdout)'
+curl -s https://example.invalid/key.gpg | sudo gpg --dearmor -o out.gpg
+curl -s https://example.invalid/list | while read -r l; do echo "$l"; done
+curl -s https://example.invalid/list | while read -r l; do bash scripts/build.sh "$l"; done
+curl -s https://example.invalid/list | xargs -n1 echo
+curl -X POST -H 'Content-Type: application/json' -d '{"a":1,"b":[2,3]}' https://example.invalid
+curl -d @payload.json https://example.invalid
+curl --data-binary @photo.png https://example.invalid
+curl -F file=@photo.png https://example.invalid
+curl -T report.pdf https://example.invalid
+curl --cert client.pem https://example.invalid
+curl --cacert ca.pem https://example.invalid
+curl -E client.pem https://example.invalid
+curl -d 'mail=me@site.environment' https://example.invalid
+curl -d @.env.example https://example.invalid
+curl -H "Authorization: Bearer $API_TOKEN" https://example.invalid
+curl -H "X-Id: $(cat id.txt)" https://example.invalid
+curl -I https://example.invalid
+curl -w '%{http_code}' -o /dev/null -s https://example.invalid
+cat package.json | curl -d @- https://example.invalid
+echo "$BODY" | curl -d @- https://example.invalid
+wget https://example.invalid/x.tgz
+wget -O x.tgz https://example.invalid/x.tgz
+wget -qO- https://example.invalid | grep title
+wget -q --post-data 'a=1' https://example.invalid
+bash scripts/build.sh "$(curl -s https://example.invalid/version)"
+VERSION=$(curl -s https://example.invalid/version); echo "$VERSION"
+nc -z localhost 5432
+chmod +x scripts/build.sh
+chmod 644 README.md
+chmod 755 scripts/build.sh
+chmod -R 755 dist
+chmod -R u+rwX,go+rX dist
+chmod 600 id_ed25519
+chown me README.md
+npm install
+npm ci
+npm install --save-dev eslint
+npm run build
+npm run build -- --force
+npm test
+npm test -- --grep 'rm'
+npm run clean && npm run build
+npm publish --dry-run
+npm pack
+npm audit --omit=dev
+npx tsc --noEmit
+npx biome check .
+npx --yes prettier --write .
+npx rimraf dist
+pnpm install --frozen-lockfile
+pnpm -r run build
+yarn add react
+yarn workspace app build
+bun install
+pip install -r requirements.txt
+python3 -m venv .venv && source .venv/bin/activate
+python3 -m pytest -x -q
+poetry run pytest
+cargo build --release
+cargo test -- --nocapture
+go test ./...
+go build -o bin/app ./cmd/app
+make -j8 clean all
+brew install curl git
+sudo apt-get install -y curl git bash
+node --test tests/a.test.js
+node -e 'console.log(1)'
+NODE_ENV=test node --test
+time npm test
+env NODE_ENV=test npm test
+nohup npm start > server.log 2>&1 &
+timeout 60 npm test
+watch -n 5 git status
+docker ps -a
+docker ps | grep sh
+docker logs -f web
+docker build -t app .
+docker run --rm app npm test
+docker run --rm -it -v "$PWD:/app" app bash
+docker exec -it web bash
+docker exec web ls /srv
+docker compose up -d --build
+docker images --format '{{.Repository}}'
+kubectl get pods -o yaml | grep image
+kubectl get pods -A
+kubectl describe pod web-0
+kubectl logs web-0 -c app --tail 100
+kubectl exec web-0 -- ls /srv
+helm list -A
+terraform plan -out plan.out
+find . -name '*.js' -not -path './node_modules/*'
+find . -type f -size +1M -exec ls -lh {} \;
+find src -name '*.ts' | xargs grep -l TODO
+grep -rn 'git push' docs
+grep -E 'curl|wget' README.md
+grep -rn "chmod" scripts | head
+rg -n 'force' src
+sed -i '' 's/a/b/' README.md
+sed -n '1,20p' README.md
+awk '{print $1}' data.txt | sort | uniq -c
+cat .env
+cat package.json | jq .version
+cat server.pem
+openssl x509 -in cert.pem -noout -dates
+tar czf dist.tgz dist
+zip -r dist.zip dist
+cp -rf src/assets dist/
+cp .env.example .env
+mv a.txt b.txt
+mkdir -p build && cd build && cmake .. && make
+cd dist && ls -la
+ln -s ../a b
+touch a b
+echo hello > out.txt
+echo "rm the old files" >> notes.txt
+npm test 2>&1 | tee test.log
+npm test > test.log 2>&1
+dd if=a.img of=b.img bs=1m
+ssh host ls
+ssh host 'cd app && git pull && npm ci'
+scp a.txt host:/srv/a.txt
+rsync -av --delete src/ dist/
+for f in *.js; do node --check "$f"; done
+if [ -f a ]; then cat a; else echo none; fi
+while read -r l; do echo "$l"; done < list.txt
+case $x in a|b) ls;; *) pwd;; esac
+if [[ $a > $b && $a =~ ^(x|y)$ ]]; then echo $((1 << 2)); fi
+gh pr create --title 'fix: guard' --body 'Refuses more.'
+gh pr view 12 --json files
+gh release create v1.2.0 --notes-file notes.md
+cat > notes.md <<'EOF'⏎# Notes⏎Run npm ci, then npm test.⏎EOF
+cat <<EOF > config.json⏎{"a": "$A", "b": [1, 2]}⏎EOF
+tee a.txt <<'EOF'⏎some text⏎EOF
+python3 - <<'EOF'⏎import os⏎print(os.getcwd())⏎EOF
+git log -1 --format=%B | grep -c force
+echo "$DEPLOY_TOKEN" | docker login -u me --password-stdin
+echo "$API_TOKEN" | gh auth login --with-token
+export PATH="$PWD/bin:$PATH" && which node
+command -v rm curl bash
+which bash curl wget
+man rm
+type git
+alias ll='ls -la'
+
+## version control, continued
+git push origin feature/login
+git push -u origin fix/issue-123
+git push origin HEAD --follow-tags
+git push origin fix/a fix/b
+git push --set-upstream origin docs/readme
+git push origin --delete fix/old
+git status -sb
+git status --porcelain | wc -l
+git add -p
+git add src tests
+git commit -m "fix: handle empty input"
+git commit -am 'chore: bump'
+git commit --amend --no-edit
+git commit --fixup HEAD~2
+git log -p -- src/index.js
+git log --author=me --since='2 weeks ago'
+git diff --name-only | xargs npx prettier --check
+git diff --cached --name-only --diff-filter=ACM | grep '\.js$' | xargs npx eslint
+git ls-files | xargs wc -l
+git ls-files '*.ts' | xargs grep -n TODO
+git show --stat HEAD
+git shortlog -sn
+git describe --tags --always
+git branch -vv
+git branch --merged | grep -v main | xargs git branch -d
+git checkout -
+git checkout -- src/a.js
+git restore src/a.js
+git switch -
+git stash list
+git stash apply
+git reflog -20
+git reset
+git reset HEAD README.md
+git clean -ndx
+git remote add upstream https://example.invalid/r.git
+git remote prune origin
+git fetch upstream && git merge upstream/main
+git config --list
+git config --get remote.origin.url
+git config --global pull.rebase true
+git config core.hooksPath .githooks
+git config --global alias.st 'status -sb'
+git apply fix.patch
+git am < fix.patch
+git format-patch -1 HEAD
+git archive --format=tar HEAD | gzip > src.tgz
+git bisect start
+git rm --cached .env
+git check-ignore -v .env
+git clone --depth 1 https://example.invalid/r.git
+git clone https://example.invalid/r.git && cd r && npm ci
+git lfs pull
+git lfs track '*.psd'
+git tag -s v1.0.0 -m v1.0.0
+git notes show
+git worktree list
+git grep -n 'reset --soft'
+gh pr list --state open
+gh pr checkout 12
+gh pr merge 12 --squash --delete-branch
+gh run watch
+gh issue create --title a --body b
+gh api repos/o/r/releases --jq '.[0].tag_name'
+
+## packages, builds and tests
+npm install --legacy-peer-deps
+npm install express
+npm uninstall lodash
+npm update
+npm outdated
+npm run lint -- --fix
+npm run dev
+npm run build && npm run test:unit
+npm exec eslint .
+npm version patch
+npm cache clean --force
+npm ls --depth=0
+npm view react version
+npx eslint . --fix
+npx vitest run
+npx playwright install --with-deps
+npx --yes create-next-app@latest app
+npx -y serve dist
+npx prisma migrate dev
+pnpm add -D typescript
+pnpm dlx shx mkdir a
+pnpm test --filter app
+yarn install --immutable
+yarn build
+yarn dlx eslint .
+bun run build
+bun test
+deno test -A
+pip install -e .
+pip install --upgrade pip
+pip freeze > requirements.txt
+pipx install black
+uv sync
+uv run pytest -k name
+python manage.py migrate
+python3 script.py < input.txt
+python3 -c 'print(1)'
+python3 -m http.server 8000
+python -m pip install -U wheel
+pytest tests/test_a.py::test_b -x
+coverage run -m pytest && coverage report
+ruff check . --fix
+black src
+mypy src
+cargo clippy -- -D warnings
+cargo fmt --check
+cargo run -- --help
+rustup update
+go mod tidy
+go vet ./...
+go test -run TestA ./pkg/a
+make
+make test
+make clean
+make install PREFIX=$HOME/.local
+cmake -S . -B build && cmake --build build
+./configure --prefix=/usr/local && make
+./gradlew assembleDebug
+mvn -q -DskipTests package
+bundle install
+bundle exec rspec
+rails db:migrate
+composer install --no-dev
+php artisan migrate
+php -l index.php
+php -S localhost:8000
+dotnet build
+dotnet test --no-build
+swift build
+xcodebuild -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' build
+flutter pub get
+expo start --clear
+brew update && brew upgrade
+brew list --versions
+sudo apt-get update
+apt-cache policy curl
+tsc -p tsconfig.json --watch
+jest --coverage --runInBand
+node scripts/build.mjs --prod
+node --test --test-name-pattern='guard' tests/a.test.js
+node --env-file=.env server.js
+node -p 'process.version'
+ruby -v
+perl -v
+perl -i -pe 's/foo/bar/g' src/a.txt
+sh scripts/test.sh
+bash scripts/release.sh --dry-run
+bash -n scripts/release.sh
+bash -c 'npm run a && npm run b'
+source ~/.zshrc
+source .venv/bin/activate && python -V
+. "$NVM_DIR/nvm.sh" && nvm use 22
+export NODE_OPTIONS=--max-old-space-size=4096
+NODE_OPTIONS='--no-warnings' node a.js
+FORCE_COLOR=1 npm test | less -R
+
+## files and text
+ls -la
+ls -R src | head -50
+cat README.md
+cat src/a.js src/b.js > dist/bundle.js
+cat a.txt | tr a-z A-Z
+head -n 40 src/index.js
+tail -f logs/app.log
+tail -n 100 logs/app.log | grep ERROR
+wc -l src/**/*.ts
+grep -rn "TODO" src --include='*.ts'
+grep -rl 'oldName' src | xargs sed -i '' 's/oldName/newName/g'
+rg --files | rg test
+rg -l 'useState' src | xargs wc -l
+sed -n '10,40p' src/a.js
+sed -i 's/1.0.0/1.0.1/' package.json
+awk -F, '{print $2}' data.csv | sort -u
+awk 'NR==1' data.csv
+cut -d: -f1 names.txt | sort | uniq -c | sort -rn
+sort -k2 -n table.txt
+diff -u a.txt b.txt
+diff <(ls a) <(ls b)
+comm -12 <(sort a.txt) <(sort b.txt)
+jq '.scripts | keys' package.json
+jq -r '.dependencies | to_entries[] | .key' package.json
+jq --arg v 1.2.0 '.version = $v' package.json > tmp.json && mv tmp.json package.json
+yq '.services | keys' docker-compose.yml
+xargs -n1 echo < list.txt
+printf '%s\n' a b c | xargs -I{} mkdir -p out/{}
+echo "PORT=3000" >> .env
+echo 'node_modules/' >> .gitignore
+printf 'a\nb\n' > list.txt
+tee -a notes.md <<< 'one more'
+cp .env.example .env.local
+cp -r templates/app my-app
+cp -a src backup/src
+mv dist dist.old
+mv src/{a,b}.js
+mkdir -p src/{components,hooks,utils}
+touch src/index.ts
+ln -sf ../shared shared
+rm -f package-lock.json
+rm dist/app.js dist/app.css
+rm -r coverage
+rm -i old.txt
+rm "$TMPFILE"
+chmod +x bin/cli.js
+chmod 700 ~/.ssh
+chmod 600 .env
+chmod u+x run.sh
+chmod -R a+r public
+chmod -R 750 data
+chown -R me:staff data
+stat -f %z a.bin
+file dist/app
+du -sh node_modules
+du -sh * | sort -h
+df -h
+tree -L 2 -I node_modules
+basename "$PWD"
+realpath src
+find . -maxdepth 2 -name package.json
+find . -type f -name '*.test.ts' | wc -l
+find src -type f -newer package.json
+find . -name '*.sh' -exec chmod +x {} +
+find . -name node_modules -prune -o -name '*.js' -print
+find . -name '*.md' -print0 | xargs -0 grep -l guide
+find build -type f -delete
+find ./build -mindepth 1 -delete
+find dist -name '*.map' -delete
+find coverage tmp-out -type f -delete
+find .next/cache -type f -mtime +7 -delete
+find . -name '*.log' -mtime +30 -delete
+find . -name '__pycache__' -type d -empty -delete
+find packages/a/dist -name '*.d.ts' -delete
+fd -e ts
+fd -e js -x wc -l
+tar czf app.tgz dist package.json
+tar xzf app.tgz -C out
+tar tf app.tgz | head
+unzip -o a.zip -d out
+zip -r site.zip site -x '*.DS_Store'
+gzip -k a.txt
+gunzip -c a.gz | head
+base64 logo.png > logo.b64
+base64 -d logo.b64 > logo.png
+shasum -a 256 dist/app.tgz
+openssl rand -hex 32
+openssl req -new -key server.key -out server.csr
+openssl x509 -in server.pem -text -noout
+ssh-keygen -t ed25519 -f ./id_test -N ''
+ssh-add ~/.ssh/id_ed25519
+pbcopy < notes.txt
+open index.html
+code .
+
+## network and machines
+curl -s localhost:3000/health
+curl -sS -o /dev/null -w '%{http_code}' https://example.invalid
+curl -fsSL https://example.invalid/data.json -o data/data.json
+curl -L https://example.invalid/a.zip -o a.zip && unzip a.zip
+curl -s https://example.invalid/data.json | jq '.items[] | .id'
+curl -s https://example.invalid/data.json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))'
+curl -s https://example.invalid/page | python3 scripts/extract.py
+curl -s https://example.invalid/data.csv | awk -F, '{print $1}'
+curl -s https://example.invalid/x | sed -n '1,5p'
+curl -s https://example.invalid/x | node -e 'let s="";process.stdin.on("data",d=>s+=d)'
+curl -s https://example.invalid/x | perl -ne 'print if /ok/'
+curl -s https://example.invalid/list | sort | uniq
+curl -s https://example.invalid/x.gz | gunzip | head
+curl -s https://example.invalid/x | base64 -d
+curl -s https://example.invalid/x | xmllint --format -
+curl -X DELETE https://example.invalid/items/1
+curl -X POST -d 'a=1&b=2' https://example.invalid
+curl -X POST -H "Authorization: Bearer $TOKEN" -d @body.json https://example.invalid
+curl -u "me:$PASSWORD" https://example.invalid
+curl -b "session=$SESSION" https://example.invalid
+curl -F 'file=@report.pdf' https://example.invalid
+curl -s https://example.invalid/key.asc | gpg --import
+curl -s https://example.invalid/key.asc | sudo apt-key add -
+curl -s https://example.invalid/hosts.txt | tee hosts.txt
+wget -q https://example.invalid/data.csv -O data/data.csv
+wget -r -np https://example.invalid/docs/
+wget -c https://example.invalid/big.iso
+http GET localhost:3000/api name==x
+http POST localhost:3000/api name=x
+http --download https://example.invalid/a.zip
+nc -vz example.invalid 443
+nc -l 9000
+dig example.invalid
+ping -c 3 example.invalid
+ssh me@example.invalid
+ssh -i ~/.ssh/deploy me@example.invalid 'systemctl status app'
+ssh -L 5432:localhost:5432 host
+ssh host 'tail -n 50 /var/log/app.log'
+scp dist/app.tgz host:/srv/releases/
+scp -r public host:/srv/www
+scp host:/srv/logs/app.log .
+scp -i ~/.ssh/deploy.pem app.tgz host:/srv
+scp ~/.ssh/id_ed25519.pub host:/tmp/
+rsync -avz --delete dist/ host:/srv/www/
+rsync -avz --exclude node_modules --exclude .env ./ host:/srv/app/
+rsync -a src/ backup/src/
+rsync -avzP -e 'ssh -p 2222' build/ host:/srv/build
+sftp host
+lsof -i :3000
+ps aux | grep node
+kill 12345
+pkill -f 'vite'
+top -l 1 | head
+which python3
+uname -a
+date -u +%Y-%m-%dT%H:%M:%SZ
+printenv HOME
+env | sort
+sleep 2 && curl -s localhost:3000
+sudo lsof -i :80
+sudo systemctl restart nginx
+systemctl --user status app
+journalctl -u app -n 100
+crontab -l
+sudo mkdir -p /srv/app
+echo 'nameserver 1.1.1.1' | sudo tee /tmp/resolv.conf
+
+## containers, cloud and databases
+docker compose up -d
+docker compose down -v
+docker compose logs -f app
+docker compose exec app npm test
+docker compose exec -T db psql -U app -c 'select 1'
+docker compose run --rm app bash
+docker build -t app:latest -f Dockerfile .
+docker run -p 3000:3000 --env-file .env app
+docker run --rm -v "$PWD:/w" -w /w node:22 npm ci
+docker exec -it app sh
+docker cp app:/srv/log.txt .
+docker rmi app:old
+docker rm web
+docker volume ls
+docker tag app r.example.invalid/app && docker push r.example.invalid/app
+kubectl apply -f k8s/
+kubectl delete -f k8s/job.yaml
+kubectl rollout restart deploy/web
+kubectl port-forward svc/web 8080:80
+kubectl create secret generic app --from-env-file=.env
+kubectl cp web-0:/srv/log.txt log.txt
+helm upgrade --install app ./chart
+terraform init && terraform apply -auto-approve
+terraform fmt -recursive
+aws s3 ls
+aws s3 sync dist s3://bucket --delete
+aws s3 cp report.pdf s3://bucket/
+gcloud run deploy app --source .
+gcloud auth list
+vercel --prod
+fly deploy
+heroku logs --tail
+psql "$DATABASE_URL" -c 'select 1'
+psql -d app < schema.sql
+pg_dump app > backup.sql
+mysql -u root app < seed.sql
+sqlite3 app.db '.tables'
+redis-cli ping
+mongosh --eval 'db.stats()'
+ansible-playbook site.yml --check
+
+## shell constructs
+for i in 1 2 3; do echo "$i"; done
+for f in src/*.ts; do npx tsc --noEmit "$f" || break; done
+while ! curl -s localhost:3000 > /dev/null; do sleep 1; done
+until nc -z localhost 5432; do sleep 1; done
+if git diff --quiet; then echo clean; else echo dirty; fi
+[ -f .env ] || cp .env.example .env
+[[ -d dist ]] && ls dist
+test -f package.json && cat package.json | head -20
+(cd packages/a && npm test)
+{ echo a; echo b; } > out.txt
+set -euo pipefail; npm run build
+x=1; y=$((x + 1)); echo "$y"
+arr=(a b c); echo "${arr[@]}"
+name="${1:-world}"; echo "hi $name"
+trap 'kill $PID' EXIT
+tmp=$(mktemp -d) && cp -r dist "$tmp" && ls "$tmp"
+npm run dev > /tmp/dev.log 2>&1 &
+cat <<'EOF' > scripts/run.sh⏎#!/bin/sh⏎npm run start⏎EOF
+cat <<EOF⏎version: $VERSION⏎EOF
+node <<'EOF'⏎console.log(1)⏎EOF
+python3 <<'EOF'⏎print("hello")⏎EOF
+bash <<'EOF'⏎npm ci⏎npm test⏎EOF
+psql app <<'SQL'⏎select 1;⏎SQL
+seq 1 10 | parallel -j4 'echo {}'
+seq 1 3 | xargs -P3 -I{} node scripts/job.js {}
+time make -j8
+yes | npm init
+true && false || echo ok
+
+## keys and .netrc in use
+ssh -i ~/.ssh/id_ed25519 me@example.invalid
+ssh -i ~/.ssh/id_rsa -p 2222 me@example.invalid uptime
+ssh -i ~/.ssh/id_rsa -o IdentitiesOnly=yes host 'cat /etc/os-release'
+ssh -i "$HOME/.ssh/id_ecdsa" -N -L 8080:localhost:80 host
+ssh -o IdentityFile=~/.ssh/id_rsa host
+ssh -T git@example.invalid
+ssh-add ~/.ssh/id_rsa
+ssh-add --apple-use-keychain ~/.ssh/id_ed25519
+ssh-add -l
+ssh-add -d ~/.ssh/id_rsa
+eval "$(ssh-agent -s)" && ssh-add ~/.ssh/id_ed25519
+ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -C me@example.invalid
+ssh-keygen -t rsa -b 4096 -f ~/.ssh/id_rsa -N ''
+ssh-keygen -y -f ~/.ssh/id_rsa > ~/.ssh/id_rsa.pub
+ssh-keygen -p -f ~/.ssh/id_ed25519
+ssh-keygen -l -f ~/.ssh/id_ed25519.pub
+ssh-keygen -R example.invalid
+ssh-keyscan example.invalid >> ~/.ssh/known_hosts
+ssh-copy-id -i ~/.ssh/id_ed25519.pub me@example.invalid
+chmod 600 ~/.ssh/id_rsa
+chmod 600 ~/.ssh/id_ed25519 ~/.netrc
+chmod 644 ~/.ssh/id_ed25519.pub
+ls ~/.ssh
+ls -la ~/.ssh
+ls -l ~/.ssh/id_rsa ~/.netrc
+test -f ~/.ssh/id_ed25519 && echo yes
+cat ~/.ssh/id_ed25519.pub
+cat ~/.ssh/id_rsa.pub | pbcopy
+cat ~/.ssh/id_ed25519.pub | ssh host 'cat >> .ssh/authorized_keys'
+head -1 ~/.ssh/id_rsa
+cp ~/.ssh/id_rsa ~/.ssh/id_rsa.bak
+mv ~/.ssh/id_rsa ~/.ssh/id_rsa_old
+scp -i ~/.ssh/id_rsa dist/app.tgz host:/srv/releases/
+scp -i ~/.ssh/id_ed25519 -r host:/srv/logs ./logs
+scp -P 2222 -i ~/.ssh/id_rsa notes.txt me@example.invalid:
+scp me@example.invalid:/srv/report.pdf .
+scp ~/.ssh/id_rsa.pub host:/tmp/
+rsync -avz -e 'ssh -i ~/.ssh/id_rsa' dist/ host:/srv/www/
+rsync -av -e "ssh -i ~/.ssh/id_ed25519 -p 2222" host:/srv/data/ ./data/
+rsync -avz host:/srv/backup/ backup/
+sftp -i ~/.ssh/id_rsa host
+git clone git@example.invalid:team/app.git
+git clone ssh://git@example.invalid/team/app.git
+git push git@example.invalid:team/app.git feature/x
+GIT_SSH_COMMAND='ssh -i ~/.ssh/id_rsa' git fetch origin
+GIT_SSH_COMMAND='ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes' git push origin feature/x
+GIT_SSH_COMMAND="ssh -i ~/.ssh/id_ed25519" git clone git@example.invalid:team/app.git
+git config core.sshCommand 'ssh -i ~/.ssh/id_ed25519'
+curl --netrc https://example.invalid/api
+curl -n https://example.invalid/api
+curl -fsSn -o data.json https://example.invalid/data.json
+curl -n -T dist/app.tgz https://example.invalid/upload/
+curl --netrc-file ~/.netrc https://example.invalid/api
+curl --netrc-optional -d @payload.json https://example.invalid/api
+grep machine ~/.netrc
+vim ~/.netrc
+echo '.netrc' >> .gitignore

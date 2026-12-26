@@ -15,6 +15,14 @@ A Level T4 (Comprehensive) audit runs these CLI tools:
 - Bash (analysis tools)
 - Write (report writing)
 
+# Secret Handling
+For a secret, report the **kind of secret, file and line only, never the value**: not in full,
+not shortened, not inside a code snippet. This holds for the
+conversation, the audit report, the daily note, the task board, `memory.md` and log files.
+If a quote cannot be avoided, replace the whole value with `[secret hidden]`. When you search
+for secrets, print file names and line numbers only, not the matching line.
+Pass this rule on to the agent.
+
 # Procedure (5 Steps)
 
 ### Step 1: Define the Scope
@@ -63,7 +71,7 @@ Ask the user: "Pick the audit scope:"
 Start the audit at the chosen level:
 - Mark every check item PASS / FAIL / WARN
 - Collect and classify the findings
-- Attach evidence (code lines, file paths)
+- Attach evidence (code lines, file paths; for a secret the file and line number only)
 
 ### Step 4: Process the Results
 Classify the findings:

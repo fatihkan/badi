@@ -35,7 +35,12 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { configDir, lineCount, truncateLog } from "../.claude/hooks/_util.mjs";
+import {
+	configDir,
+	lineCount,
+	logText,
+	truncateLog,
+} from "../.claude/hooks/_util.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const HOOKS_DIR = join(REPO_ROOT, ".claude", "hooks");
@@ -43,8 +48,7 @@ const POSIX = process.platform !== "win32";
 const DAY_MS = 86400 * 1000;
 
 // Projects live under <repo>/.hook-sandbox (gitignored), as in
-// cli.hooks-node.test.js: backup-before-write skips every path with /tmp/ in
-// it, and that is where os.tmpdir() is on Linux.
+// cli.hooks-node.test.js, and not in os.tmpdir(): some hooks skip /tmp.
 const SANDBOX_BASE = join(REPO_ROOT, ".hook-sandbox");
 mkdirSync(SANDBOX_BASE, { recursive: true });
 const SANDBOX = mkdtempSync(join(SANDBOX_BASE, "badi-links-"));
@@ -915,6 +919,37 @@ describe("helpers called directly", () => {
 		assert.deepEqual(readdirSync(join(claude, "logs")), ["direct.md"]);
 		assert.equal(lineCount(join(claude, "logs", "absent.md")), 0);
 		assert.equal(truncateLog(join(claude, "logs", "absent.md"), 1, 1), false);
+	});
+
+	it("truncateLog also goes by size, and keeps whole lines", () => {
+		const { claude } = makeProject();
+		const log = join(claude, "logs", "direct.md");
+		const row = (i) => `${i} ${"é".repeat(500)}`;
+		write(log, `${Array.from({ length: 30 }, (_, i) => row(i)).join("\n")}\n`);
+
+		assert.equal(truncateLog(log, 100, 50, 40_000), false, "under both limits");
+		assert.equal(truncateLog(log, 100, 50, 20_000), true);
+		const kept = readFileSync(log, "utf-8");
+		assert.ok(Buffer.byteLength(kept) <= 10_000);
+		const lines = kept.split("\n");
+		assert.equal(lines.at(-2), row(29));
+		assert.equal(lines[0], row(30 - (lines.length - 1)));
+		assert.ok(lines.length > 5);
+	});
+
+	it("logText gives one line without control characters, cut to a length", () => {
+		assert.equal(logText("a\nb\r\tc"), "a\\nb\\r\\tc");
+		assert.equal(
+			logText("\u001b[31m\u2028\u202e\u0085"),
+			String.raw`\u001b[31m\u2028\u202e\u0085`,
+		);
+		assert.equal(logText("ğüş – ok"), "ğüş – ok");
+		assert.equal(logText("x".repeat(2000)).length, 2000);
+		for (const text of ["x".repeat(2001), "\n".repeat(2000), "y".repeat(1e6)]) {
+			const line = logText(text);
+			assert.equal(line.length, 2000);
+			assert.match(line, / \[cut, \d+ characters\]$/);
+		}
 	});
 
 	it("neither reads a log that is a link or sits behind one", {

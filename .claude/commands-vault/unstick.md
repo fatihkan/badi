@@ -71,7 +71,9 @@ Start the analysis per the classification:
 - Mark the one likely to deliver fastest (quick win)
 
 ### Step 4: Apply the Proposal
-Pick the best proposal and apply it immediately:
+Pick the best proposal and apply it. If a step leaves this machine or cannot be undone (push,
+publish, deploy, deleting data or files, resetting or stashing changes, changing remote settings,
+any force option), show the exact command and wait for a clear yes in this conversation first:
 - Execute the proposal step by step
 - Verify the result at each step
 - If it does not work, move to the next proposal

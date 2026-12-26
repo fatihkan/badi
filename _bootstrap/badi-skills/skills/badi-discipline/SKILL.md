@@ -3,7 +3,7 @@ name: badi-discipline
 description: "Badi's behavioral discipline distilled into a portable skill — surgical changes, simplicity first, think before coding, goal-driven execution, yak-shave detection, TaskBoard discipline, knowledge-base source requirement, destructive-action gate. Extracted from Badi's 21 subagents, 12 hooks, and project CLAUDE.md. Triggers on: coding, refactoring, code review, writing new features, editing existing code, LLM coding pitfalls, overcomplication, bloated abstractions, missing tests, unclear requirements, scope creep, yak-shaving, dead code, premature optimization, technical debt, surface assumptions, verifiable goals."
 license: MIT
 compatibility: Works with Claude Code, Cursor, Codex, Windsurf, or any compatible AI coding agent. No runtime dependencies.
-allowed-tools: Read Write Edit Bash Grep Glob
+allowed-tools: Read Grep Glob
 metadata:
   author: fatihkan
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/badi-discipline

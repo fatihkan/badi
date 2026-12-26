@@ -3,7 +3,7 @@ name: customer-success
 description: Customer onboarding, retention, and success skills. Reduce churn through structured first-value moments, lifecycle messaging, NPS analysis, account health scoring. Triggers on: onboarding, customer success, retention, churn, NPS, customer health, lifecycle, expansion revenue.
 license: MIT
 compatibility: Works with Claude Code, Cursor, or any compatible AI coding agent.
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: fatihkan
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/customer-success

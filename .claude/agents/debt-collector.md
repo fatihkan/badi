@@ -20,7 +20,7 @@ Scans the codebase for technical debt, categorizes it, and prioritizes it by imp
 - TODO, FIXME, HACK, WORKAROUND, XXX markers
 - Code duplication (function/block)
 - Unreachable functions
-- Hardcoded values
+- Hardcoded values (if the value is a secret: kind of secret, file and line only, never the value)
 - Missing error handling
 
 ### Medium Signal

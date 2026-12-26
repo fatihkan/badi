@@ -11,6 +11,14 @@ export ANTHROPIC_API_KEY=sk-ant-...
 ```
 Sign-up: https://console.anthropic.com/settings/keys
 
+# What Leaves This Machine
+
+`badi ai review` sends the staged diff to the Claude API as it is, without removing secrets.
+- Run `badi secret-scan` first. If it reports a hit in a staged file, stop and report the kind of
+  secret, file and line only, never the value.
+- Stage only files the user named. If other files are staged, or the user did not ask for this
+  review, show the list of staged files and wait for a clear yes in this conversation.
+
 # Procedure
 
 ### Step 1: Stage the Changes
@@ -42,7 +50,8 @@ Findings in 5 categories:
 
 ### Step 5: Follow-up
 
-A git hook to use before every commit:
+A git hook to use before every commit. It sends every staged diff to the API, so only show it;
+install it only after a clear yes:
 ```bash
 # .git/hooks/pre-commit
 badi ai review || exit 1

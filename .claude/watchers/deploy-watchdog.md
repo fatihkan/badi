@@ -25,9 +25,9 @@ Polls the live service every 5 minutes:
 This watcher is **`active: false` by default** — fill in your own URL and log path, set it to
 true, then:
 
-\`\`\`bash
+```bash
 badi agent install deploy-watchdog
-\`\`\`
+```
 
 Installing pins this watcher file: after any later edit (switching `active` included),
 the scheduled runs stop until you run the install command again.
@@ -39,10 +39,10 @@ To watch a log that lives elsewhere, write its absolute path.
 
 In the frontmatter:
 
-\`\`\`yaml
+```yaml
 notify:
   - slack: https://hooks.slack.com/services/XXX
   - desktop: true
-\`\`\`
+```
 
 This MVP has simple report writing; notify providers come in v1.14 phase 2.

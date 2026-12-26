@@ -16,7 +16,9 @@ Every `SKILL.md` carries:
 - `description` — trigger-rich activation hint
 - `license` — MIT
 - `compatibility` — runtime expectations
-- `allowed-tools` — space-separated tool list
+- `allowed-tools` — space-separated tool list. This is a grant, not a restriction:
+  the listed tools run without a permission prompt while the skill is active, and
+  every other tool stays available. List read-only tools only
 - `metadata.author`, `homepage`, `badi-version`, `category`
 
 ## Source

@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -106,7 +115,29 @@ describe("marketplace-manifest generator", () => {
 		for (const block of allHooks) {
 			for (const h of block.hooks) {
 				assert.match(h.command, /CLAUDE_PLUGIN_ROOT/);
-				assert.match(h.command, /\.mjs$/);
+				assert.match(h.command, /\.mjs"$/);
+			}
+		}
+	});
+
+	it("every generated hook command quotes its path and has a timeout in seconds", () => {
+		// Unquoted, a space in the plugin directory splits the path: node finds
+		// no script, and a guard that cannot start blocks nothing.
+		const onDisk = JSON.parse(
+			readFileSync(join(PKG_ROOT, ".claude-plugin", "plugin.json"), "utf-8"),
+		);
+		const generated = buildPluginManifest({ pkg: PKG, claudeDir: TEMPLATE });
+		for (const manifest of [generated, onDisk]) {
+			const hooks = Object.values(manifest.hooks)
+				.flat()
+				.flatMap((group) => group.hooks);
+			assert.equal(hooks.length, 3);
+			for (const h of hooks) {
+				assert.match(
+					h.command,
+					/^node "\$\{CLAUDE_PLUGIN_ROOT\}\/\.claude\/hooks\/[a-z-]+\.mjs"$/,
+				);
+				assert.ok(h.timeout >= 15 && h.timeout <= 600, h.command);
 			}
 		}
 	});
@@ -198,6 +229,43 @@ describe("marketplace-manifest generator", () => {
 			assert.ok(existsSync(join(tmp, "marketplace.json")));
 			const p = JSON.parse(readFileSync(join(tmp, "plugin.json"), "utf-8"));
 			assert.equal(p.version, PKG.version);
+		} finally {
+			rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it("writeManifests refuses links and writes neither file", {
+		skip: process.platform === "win32",
+	}, () => {
+		const tmp = mkdtempSync(join(tmpdir(), "badi-link-"));
+		try {
+			const outside = join(tmp, "outside");
+			mkdirSync(outside);
+			writeFileSync(join(outside, "theirs"), "theirs");
+			const write = (project, dryRun) =>
+				writeManifests({
+					pluginDir: join(project, ".claude-plugin"),
+					plugin: { name: "badi" },
+					marketplace: { name: "badi" },
+					dryRun,
+				});
+			for (const dryRun of [false, true]) {
+				for (const name of ["plugin.json", "marketplace.json"]) {
+					for (const to of ["theirs", "gone"]) {
+						const project = mkdtempSync(join(tmp, "p-"));
+						const dir = join(project, ".claude-plugin");
+						mkdirSync(dir);
+						symlinkSync(join(outside, to), join(dir, name));
+						assert.throws(() => write(project, dryRun), { code: "LINK" });
+						assert.deepEqual(readdirSync(dir), [name]);
+					}
+				}
+				const project = mkdtempSync(join(tmp, "p-"));
+				symlinkSync(outside, join(project, ".claude-plugin"));
+				assert.throws(() => write(project, dryRun), { code: "LINK" });
+			}
+			assert.deepEqual(readdirSync(outside), ["theirs"]);
+			assert.equal(readFileSync(join(outside, "theirs"), "utf-8"), "theirs");
 		} finally {
 			rmSync(tmp, { recursive: true, force: true });
 		}

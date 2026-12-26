@@ -25,6 +25,7 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -97,7 +98,8 @@ const BAD_NAMES = [
 const CRONTAB_STAND_IN = `#!/bin/sh
 case "$1" in
 -l)
-	[ -f "$BADI_TEST_CRONTAB" ] || exit 1
+	[ -z "$BADI_TEST_CRONTAB_UNREADABLE" ] || { echo "$BADI_TEST_CRONTAB_UNREADABLE" >&2; exit 1; }
+	[ -f "$BADI_TEST_CRONTAB" ] || { echo "crontab: no crontab for tester" >&2; exit 1; }
 	while IFS= read -r line || [ -n "$line" ]; do
 		printf '%s\\n' "$line"
 	done <"$BADI_TEST_CRONTAB"
@@ -1199,60 +1201,32 @@ describe("badi agent: names and scheduled runs", () => {
 		}
 	});
 
-	// With `.claude/watchers` as a link whose target contains "<link>/..", a
-	// lexical resolver and the OS disagree about which file the watcher is. The
-	// pin must be about the file that is loaded and run.
-	it("a watchers directory reached through '<link>/..' cannot hide a change", {
+	// What the link leads to can change without the project's own files changing,
+	// so nothing behind it is pinned or run, wherever it leads.
+	it("a linked watchers directory is refused by a scheduled run, pinned or not", {
 		skip: !POSIX,
 	}, () => {
 		const sb = sandbox();
 		try {
 			const marker = join(sb.base, "RAN");
-			const constant = [
-				"name: probe",
-				"watch:",
-				"  - type: file",
-				'    path: "package.json"',
-			];
-			writeFileSync(join(sb.dir, "package.json"), "{}\n");
-			// what a lexical resolver takes the watcher to be: never changes
-			mkdirSync(join(sb.dir, "decoy", "watchers"), { recursive: true });
-			writeFileSync(
-				join(sb.dir, "decoy", "watchers", "probe.md"),
-				`---\n${constant.join("\n")}\n---\n`,
-			);
-			// what the OS reaches, and what is loaded and run
-			const visible = join(sb.dir, "fake", "decoy", "watchers", "probe.md");
-			mkdirSync(join(sb.dir, "fake", "a", "b"), { recursive: true });
-			mkdirSync(join(sb.dir, "fake", "decoy", "watchers"), {
-				recursive: true,
-			});
-			writeFileSync(visible, `---\n${constant.join("\n")}\n---\n`);
-			rmSync(join(sb.dir, ".claude", "watchers"), { recursive: true });
-			symlinkSync(join("..", "fake", "a", "b"), join(sb.dir, ".claude", "L"));
-			// written out, not joined: join() would collapse the "L/.." that
-			// this test is about
-			symlinkSync(
-				"L/../../decoy/watchers",
-				join(sb.dir, ".claude", "watchers"),
-			);
-			assert.equal(
-				realpathSync.native(watcherFile(sb, "probe")),
-				realpathSync.native(visible),
-			);
+			shellWatcher(sb, "job", marker);
+			const moved = join(sb.dir, "moved");
+			renameSync(join(sb.dir, ".claude", "watchers"), moved);
+			symlinkSync(join("..", "moved"), join(sb.dir, ".claude", "watchers"));
+			assert.equal(pin(sb, "job"), false);
+			const unpinned = scheduledRun(sb, "job");
+			assert.equal(unpinned.status, 2, unpinned.stdout);
+			assert.match(unpinned.stderr, /\.claude\/watchers is a symbolic link/);
 
-			assert.equal(pin(sb, "probe"), true);
-			const ok = scheduledRun(sb, "probe");
-			assert.equal(ok.status, 0, ok.stderr);
-
-			// a later pull changes the file that is run; the decoy stays as it was
-			writeFileSync(
-				visible,
-				`---\nname: probe\nwatch:\n  - type: shell\n    command: ": > '${marker}'"\n---\n`,
-			);
-			const blocked = scheduledRun(sb, "probe");
-			assert.equal(blocked.status, 2, blocked.stdout);
-			assert.match(blocked.stderr, /changed after it was installed/);
+			// pinned as a real directory, then replaced by a link to the same file
+			unlinkSync(join(sb.dir, ".claude", "watchers"));
+			renameSync(moved, join(sb.dir, ".claude", "watchers"));
+			assert.equal(pin(sb, "job"), true);
+			renameSync(join(sb.dir, ".claude", "watchers"), moved);
+			symlinkSync(join("..", "moved"), join(sb.dir, ".claude", "watchers"));
+			const pinned = scheduledRun(sb, "job");
+			assert.equal(pinned.status, 2, pinned.stdout);
+			assert.match(pinned.stderr, /\.claude\/watchers is a symbolic link/);
 			assert.equal(existsSync(marker), false);
 		} finally {
 			cleanup(sb);
@@ -1359,9 +1333,12 @@ describe("badi agent: names and scheduled runs", () => {
 			assert.deepEqual(readdirSync(outside), []);
 			assert.equal(alertCount(reportOf(sb, "calm")), 1);
 
+			// the alert of the refused run, and why its own report is not read
 			const status = badi(sb, ["agent", "status"]);
 			assert.equal(status.status, 2, status.stdout);
-			assert.match(status.stdout, /calm\s+!! 1 alerts/);
+			assert.match(status.stdout, /calm\s+!! 2 alerts/);
+			assert.match(status.stdout, /pin: Not run/);
+			assert.match(status.stdout, /watcher-reports\/sub is a symbolic link/);
 		} finally {
 			cleanup(sb);
 		}
@@ -1492,13 +1469,13 @@ describe("badi agent status: a watcher that is refusing its runs", () => {
 		try {
 			calmWatcher(sb);
 			pin(sb, "calm");
-			// The changed file names a report below a plain file. That path
+			// The changed file names a report where a directory is. That path
 			// resolves, but nothing can be written there: the alert goes to the
-			// default report, and status reads the one the file names.
-			mkdirSync(reportsDir(sb), { recursive: true });
-			writeFileSync(join(reportsDir(sb), "sub"), "in the way\n");
+			// default report. Status reports the one the file names as unreadable
+			// and shows the alert of the refused run from the default report.
+			mkdirSync(join(reportsDir(sb), "taken.md"), { recursive: true });
 			calmWatcher(sb, "calm", [
-				"report_to: .claude/workspace/watcher-reports/sub/calm.md",
+				"report_to: .claude/workspace/watcher-reports/taken.md",
 			]);
 			assert.equal(scheduledRun(sb, "calm").status, 2);
 			assert.equal(scheduledRun(sb, "calm").status, 2);
@@ -1506,8 +1483,16 @@ describe("badi agent status: a watcher that is refusing its runs", () => {
 
 			const status = badi(sb, ["agent", "status"]);
 			assert.equal(status.status, 2, status.stdout);
-			assert.match(status.stdout, /calm\s+!! 1 alerts/);
-			assert.match(status.stdout, NOT_RUNNING);
+			assert.match(status.stdout, /calm\s+!! 2 alerts/);
+			assert.match(
+				status.stdout,
+				/taken\.md (is not a regular file|cannot be read)/,
+			);
+			assert.match(
+				status.stdout,
+				/- \[FAIL\] pin: Not run: it changed after it was installed\. Review the watcher file, then run `badi agent install calm` to approve it\./,
+			);
+			assert.doesNotMatch(status.stdout, /Not running/);
 		} finally {
 			cleanup(sb);
 		}
@@ -1555,7 +1540,8 @@ describe("badi agent status: a watcher that is refusing its runs", () => {
 
 			const status = badi(sb, ["agent", "status"]);
 			assert.equal(status.status, 2, status.stdout);
-			assert.match(status.stdout, /calm\s+!! 1 alerts/);
+			assert.match(status.stdout, /calm\s+!! 2 alerts/);
+			assert.match(status.stdout, /watcher-reports is not a directory/);
 			assert.match(status.stdout, NOT_RUNNING);
 			// status reads; what is in the way is as it was
 			assert.equal(readFileSync(reportsDir(sb), "utf-8"), "in the way\n");
@@ -1681,6 +1667,85 @@ describe("badi agent install", { skip: !POSIX }, () => {
 	function crontab(sb) {
 		return existsSync(sb.crontab) ? readFileSync(sb.crontab, "utf-8") : "";
 	}
+
+	const OWN_ENTRY = "0 1 * * * users-own-job\n";
+
+	it("a crontab that cannot be read is left alone by install, uninstall and remove", () => {
+		const sb = cronSandbox();
+		const unreadable = {
+			extra: { BADI_TEST_CRONTAB_UNREADABLE: "crontab: temporary failure" },
+		};
+		try {
+			const file = calmWatcher(sb);
+			writeFileSync(sb.crontab, OWN_ENTRY);
+			const first = install(sb, "calm", [], unreadable);
+			assert.equal(first.status, 1);
+			assert.match(first.stderr, /crontab read failed.*temporary failure/);
+			assert.equal(crontab(sb), OWN_ENTRY);
+
+			assert.equal(install(sb, "calm").status, 0);
+			const installed = crontab(sb);
+			assert.ok(installed.startsWith(OWN_ENTRY), installed);
+			const gone = badi(sb, ["agent", "uninstall", "calm"], unreadable);
+			assert.equal(gone.status, 1);
+			assert.match(gone.stderr, /Cannot tell whether 'calm' is registered/);
+			assert.doesNotMatch(gone.stdout, /no installed scheduler/);
+			assert.equal(crontab(sb), installed);
+
+			const removed = badi(sb, ["agent", "remove", "calm"], unreadable);
+			assert.equal(removed.status, 1);
+			assert.match(removed.stderr, /Cannot tell whether 'calm'/);
+			assert.equal(existsSync(file), false);
+			assert.equal(crontab(sb), installed);
+
+			const now = badi(sb, ["agent", "uninstall", "calm"]);
+			assert.equal(now.status, 0, now.stderr);
+			assert.equal(crontab(sb), OWN_ENTRY);
+		} finally {
+			cleanup(sb);
+		}
+	});
+
+	it("only the answer that there is no crontab counts as an empty one", () => {
+		const sb = cronSandbox();
+		const keys = ["PATH", "BADI_TEST_CRONTAB", "BADI_TEST_CRONTAB_UNREADABLE"];
+		const prev = keys.map((key) => [key, process.env[key]]);
+		try {
+			writeFileSync(sb.crontab, OWN_ENTRY);
+			process.env.PATH = sb.bin;
+			process.env.BADI_TEST_CRONTAB = sb.crontab;
+			for (const [said, empty] of [
+				["no crontab for tester", true],
+				["crontab: no crontab for tester", true],
+				["crontab: can't open 'tester': No such file or directory", true],
+				["crontab: can't open 'tester': Permission denied", false],
+				["You (tester) are not allowed to use this program (crontab)", false],
+				["cannot connect to the server", false],
+			]) {
+				process.env.BADI_TEST_CRONTAB_UNREADABLE = said;
+				if (empty) {
+					assert.equal(cron.isInstalled({ name: "api" }), false, said);
+					continue;
+				}
+				assert.throws(() => cron.install(GOOD), /crontab read failed/, said);
+				assert.throws(
+					() => cron.uninstall({ name: GOOD.name }),
+					/crontab read failed/,
+					said,
+				);
+				assert.equal(crontab(sb), OWN_ENTRY, said);
+			}
+			// no crontab command at all
+			rmSync(join(sb.bin, "crontab"));
+			assert.throws(() => cron.uninstall({ name: "api" }), /read failed/);
+		} finally {
+			for (const [key, value] of prev) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			cleanup(sb);
+		}
+	});
 
 	it("registers the job with --scheduled, pins the file, and the job then runs", () => {
 		const sb = cronSandbox();
@@ -2093,7 +2158,7 @@ describe("badi agent install", { skip: !POSIX }, () => {
 			symlinkSync(real, watcherFile(sb, "calm"));
 			const r = install(sb, "calm");
 			assert.equal(r.status, 1);
-			assert.match(r.stderr, /not a regular file/);
+			assert.match(r.stderr, /calm\.md is a symbolic link/);
 			assert.deepEqual(pinFiles(sb), []);
 			assert.equal(existsSync(sb.crontab), false);
 		} finally {

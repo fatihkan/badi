@@ -3,7 +3,7 @@ name: expo-troubleshooting
 description: Common Expo errors: Metro cache, version mismatch, expo-doctor, Pod install, Gradle daemon, native module conflicts, EAS Build logs, dependency hoisting. Triggers on expo error, metro cache, version mismatch, expo-doctor, expo install check, pod install error, gradle error, native module not found, build failed, eas build log, dependency conflict, hermes error, hoisting.
 license: MIT
 compatibility: Works with Claude Code
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: badi
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/expo-troubleshooting

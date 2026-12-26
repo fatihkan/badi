@@ -3,7 +3,7 @@ name: security
 description: Cybersecurity, compliance, access control, application security, and threat management skills. SOC 2, ISO 27001, threat modeling, incident response, security hardening. Triggers on: security, compliance, SOC 2, ISO 27001, threat model, incident response, hardening, IAM, zero trust, audit.
 license: MIT
 compatibility: Works with Claude Code, Cursor, or any compatible AI coding agent.
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: fatihkan
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/security

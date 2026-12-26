@@ -14,12 +14,12 @@ process.on("unhandledRejection", _badiFailSafe);
 // Badi - Stop Verdict Log (Stop Hook - Async)
 // Records end-of-session decisions and learnings.
 
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	appendLog,
 	logPath,
 	projectRoot,
+	readRegularFile,
 	readStdinJson,
 	shorten,
 	timestamp,
@@ -32,15 +32,9 @@ const root = projectRoot();
 const counterFile = join(root, ".claude", "hooks", "__counter");
 const qualityGateFile = join(root, ".claude", "hooks", "quality-gate-active");
 
-let blockCount = 0;
-if (existsSync(counterFile)) {
-	try {
-		blockCount =
-			Number.parseInt(readFileSync(counterFile, "utf-8").trim(), 10) || 0;
-	} catch {
-		/* no-op */
-	}
-}
+// A number and no more: a link to a device would be read without an end.
+let blockCount =
+	Number.parseInt(readRegularFile(counterFile, 64)?.toString("utf-8"), 10) || 0;
 
 const decision = input.decision || "unknown";
 const reason = input.reason || "";

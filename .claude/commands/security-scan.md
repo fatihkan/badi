@@ -25,6 +25,14 @@ Then it delegates to the security-scanner agent (code pattern analysis).
 This command delegates the main scan to the security-scanner agent.
 If the agent is unavailable, apply the steps below directly.
 
+# Secret Handling
+For a secret, report the **kind of secret, file and line only, never the value**: not in full,
+not shortened, not inside a code snippet. This holds for the
+conversation, report and log files, notes, commit messages and pull request comments.
+If a quote cannot be avoided, replace the whole value with `[secret hidden]`. When you search
+for secrets, print file names and line numbers only, not the matching line.
+Pass this rule on to the agent.
+
 ---
 
 ## Section 1: Dependency Vulnerability Scan
@@ -137,5 +145,5 @@ Report all findings in this order:
 For each finding:
 - A short description of the problem
 - The suggested fix
-- An example code or configuration change
+- An example code or configuration change (with a placeholder where a secret stood)
 - ...

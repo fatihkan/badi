@@ -56,7 +56,7 @@
   DEFERRED: aso split. NOT DONE: seo stripTags→parser (empirical regression).
 - 20.06.2026 (Sat): **v1.34.2 + dev-tooling round** — #282 hook commands anchored to
   `$CLAUDE_PROJECT_DIR` (relative `node .claude/hooks/X.mjs` broke every hook when Claude
-  was launched from a SUBDIRECTORY → MODULE_NOT_FOUND; reported from e-meta/metaflow) +
+  was launched from a SUBDIRECTORY → MODULE_NOT_FOUND; reported from a downstream project) +
   new doctor check `findRelativeHookCommands` (52→53); tests 1269→1274. tag v1.34.2 +
   GH release ready, **npm publish pending (user)**. #283 biome 2.4.16→2.5.0 (config migrate,
   `useIndexOf`, `assets/` excluded from linter), #281 superseded/closed. EOD completeness

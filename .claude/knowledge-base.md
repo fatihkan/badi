@@ -86,7 +86,7 @@ komutlarini `node "$CLAUDE_PROJECT_DIR/.claude/hooks/X.mjs"` ile yaz (plugin-var
 ana settings template'i + skills.js skill-router geride kalmisti. Doctor'a
 "project-root anchored" kontrolu eklendi (findRelativeHookCommands, pure+export).
 Mevcut kurulumlar `badi update` ile fix'i alir.
-[Kaynak: 2026-06-20 v1.34.2, e-meta/metaflow alt-dizin MODULE_NOT_FOUND raporu]
+[Kaynak: 2026-06-20 v1.34.2, bir downstream projeden gelen alt-dizin MODULE_NOT_FOUND raporu]
 
 ### Cok-alanli versiyon artifact'i: version bump'i TURETILMIS alani sessizce bayatlatir
 Bir release artifact'i hem `version` hem ondan turetilmis bir alan tasiyorsa

@@ -1,5 +1,6 @@
 // Agent frontmatter audit tests (#90).
-// For each .claude/agents/*.md: tools whitelist, permissionMode set,
+// For each .claude/agents/*.md: tools whitelist, permissionMode default,
+// no key beyond the reviewed ones (hooks, mcpServers and the like widen access),
 // for read-only agents, disallowedTools forbids Write/Edit/NotebookEdit.
 
 import assert from "node:assert/strict";
@@ -50,11 +51,15 @@ const PRODUCER_AGENTS = new Set([
 	"release-manager",
 ]);
 
-const VALID_PERMISSION_MODES = new Set([
-	"default",
-	"acceptEdits",
-	"plan",
-	"bypassPermissions",
+const ALLOWED_KEYS = new Set([
+	"name",
+	"description",
+	"tools",
+	"disallowedTools",
+	"model",
+	"memory",
+	"maxTurns",
+	"permissionMode",
 ]);
 
 function parseFrontmatter(content) {
@@ -64,8 +69,12 @@ function parseFrontmatter(content) {
 	if (!match) return null;
 	const obj = {};
 	for (const line of match[1].split("\n")) {
+		// Shipped agents use plain "key: value" lines only. Nested, quoted or
+		// repeated keys could hide a setting from the checks below.
 		const m = line.match(/^([a-zA-Z][a-zA-Z0-9_]*):\s*(.*)$/);
-		if (m) obj[m[1]] = m[2].trim();
+		assert.ok(m, `unreadable frontmatter line: ${line}`);
+		assert.ok(!Object.hasOwn(obj, m[1]), `key given twice: ${m[1]}`);
+		obj[m[1]] = m[2].trim();
 	}
 	return obj;
 }
@@ -111,12 +120,13 @@ describe("agent frontmatter audit (#90)", () => {
 				assert.match(fm.tools, /^\[.*\]$/, "tools should be in array format");
 			});
 
-			it("permissionMode explicitly declared", () => {
-				assert.ok(fm.permissionMode, "permissionMode: undefined");
-				assert.ok(
-					VALID_PERMISSION_MODES.has(fm.permissionMode),
-					`invalid permissionMode: ${fm.permissionMode}`,
-				);
+			it("permissionMode is default", () => {
+				assert.equal(fm.permissionMode, "default");
+			});
+
+			it("has no key beyond the reviewed ones", () => {
+				const extra = Object.keys(fm).filter((k) => !ALLOWED_KEYS.has(k));
+				assert.deepEqual(extra, []);
 			});
 
 			if (READ_ONLY_AGENTS.has(agent)) {

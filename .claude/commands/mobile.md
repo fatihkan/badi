@@ -67,6 +67,11 @@ Shows a step-by-step guide per target. For automated deploys:
 - fastlane (iOS + Android)
 - eas submit (Expo)
 
+The `badi mobile release` commands only print the guide. Uploading a build, submitting it for
+review, an over-the-air update and a release to users leave this machine: show the exact command,
+the version and the target track, then wait for a clear yes in this conversation, separately for
+staging and for production. Never print signing keys, keystore passwords or store credentials.
+
 ### Step 6: Asset Production
 
 ```bash
@@ -100,7 +105,7 @@ Before launch:
 5. `badi mobile release testflight` (iOS staging)
 6. `badi mobile release play-internal` (Android staging)
 7. Test + QA
-8. `badi mobile release appstore && badi mobile release play` (production)
+8. `badi mobile release appstore && badi mobile release play` (production guides; the upload itself needs its own yes)
 9. `badi aso audit [app-id]` (listing check)
 
 # Example

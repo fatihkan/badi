@@ -3,7 +3,7 @@ name: security-check
 description: Comprehensive AI-powered security scanning suite with 48 skills covering OWASP Top 10, 7 language-specific deep scanners (Go, TypeScript, Python, PHP, Rust, Java, C#), supply chain analysis, infrastructure-as-code scanning, and 3000+ checklist items. Use when you need to run a security audit, find vulnerabilities, scan a PR for security issues, or perform a penetration test on a codebase.
 license: MIT
 compatibility: Works with Claude Code
-allowed-tools: Read Write Edit Bash Grep
+allowed-tools: Read Grep Glob
 metadata:
   author: fatihkan
   homepage: https://github.com/fatihkan/badi-skills/tree/main/skills/security-check
@@ -78,6 +78,11 @@ After scanning, a `security-report/` directory is created containing:
 - `dependency-audit.md` — Supply chain analysis
 - `verified-findings.md` — Findings after false positive elimination
 
+**Secrets are never copied into an artifact.** A finding about a secret gives the file,
+the line and the kind of secret, never the value: not in full, not shortened, not inside
+a code snippet or a diff hunk. This holds for every file listed here and in the artifact
+chain below, and for the summary given in the conversation.
+
 ## Harness-Compatible Artifact Chain (v1.34+)
 
 In addition to `security-report/`, the pipeline emits a file-contract chain at the
@@ -104,8 +109,8 @@ not require the harness to run. This is a simplified adaptation — the upstream
 autonomous pipeline's multi-vote verification and sandboxed (gVisor + ASAN) execution
 stages are not reproduced here.
 
-Recommend gitignoring the generated `VULN-FINDINGS.*` and `TRIAGE.*` files;
-`THREAT_MODEL.md` is a durable design document and is usually committed.
+Recommend gitignoring the generated `security-report/` directory and the
+`VULN-FINDINGS.*` and `TRIAGE.*` files; `THREAT_MODEL.md` is a durable design document and is usually committed.
 
 ## Provenance
 

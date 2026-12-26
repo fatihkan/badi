@@ -6,31 +6,61 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
 
 ## [Unreleased]
 
-## [1.39.0] - 2026-12-25
+## [1.39.0] - 2026-12-26
 
 **Yukseltmeden sonra, var olan her projede bir kez yapilacaklar:**
 
-1. `badi update` calistirin. Asagidaki hook tarafi duzeltmeleri bir projeye
-   yalnizca bu yolla ulasir; yapilana kadar `badi doctor` basarisiz olur.
-2. Onayli kalmasi gereken her plan icin `badi plan approve <slug>` komutunu
+1. `badi update` calistirin, sonra yeni bir Claude Code oturumu acin. Asagidaki
+   hook tarafi duzeltmeleri bir projeye yalnizca bu yolla ulasir; yapilana kadar
+   `badi doctor` basarisiz olur. `update` bir symlink adi verirse oraya gercek
+   bir dizin ya da dosya koyup yeniden calistirin.
+2. `update`, gonderilenlerden farkli olanlarin sayisiyla "Not updated:" yazarsa
+   slash komutlarini ve ajanlari yenileyin. Duz update projede zaten bulunan
+   dosyalari korur; bu surumun once soran ve sir degerlerini raporlara yazmayan
+   prompt'lari bu yuzden onunla gelmez. **Once kendi duzenlemelerinizi commit
+   edin ya da kopyalayin**, sonra `update`'in yazdigi komutu calistirin:
+   `badi update --force --harness <id>`. Bu komut yalnizca ilgili araclari
+   kapsar; `--harness` olmadan `badi update --force` ayni isi projede kurulu her
+   arac icin yapar. `--dry-run` ile ikisi de yalnizca ne yapacagini gosterir. Bir
+   dizinde yalnizca badi'nin gonderdigi dosyalar degistirilir:
+   - Claude Code: kopyasi saklanmadan `.claude/commands`,
+     `.claude/commands-vault`, `.claude/agents`, `.claude/skills-vault`,
+     `.claude/references` ve `.claude/command-index.md`; kopyasi saklandiktan
+     sonra `.claude/settings.json`, `CLAUDE.md` ve `.claude/hooks` icindeki
+     degisen script'ler.
+   - Qwen Code: kopyasi saklanmadan `.qwen/commands`, `.qwen/agents`,
+     `.claude/skills/README.md` ve Claude Code icin kopyasiz diye sayilanlarin
+     hepsi; kopyasi saklandiktan sonra `.qwen/settings.json`, `QWEN.md`,
+     `.claude/settings.json` ve `.claude/hooks` icindeki degisen script'ler.
+   - Diger araclar, her zaman kopyasiz: `.cursor/commands` ve
+     `.cursor/rules/badi-main.mdc` (Cursor), `GEMINI.md` (Gemini CLI),
+     `.windsurfrules` (Windsurf), `AGENTS.md` (AGENTS.md). badi bir kaynak
+     checkout'undan calisiyorsa `.cursor/mcp.json` ve `.gemini/settings.json` da.
+
+   Kopyalar `.claude/backups/hooks-before-update-<tarih>-<saat>/` altina gider;
+   `.claude` dizini olmayan bir projede kopya alinmaz. Ayar dosyalarindaki,
+   `CLAUDE.md`'deki ve `QWEN.md`'deki kendi girdilerinizi sonra geri koyun.
+   Hafiza, knowledge base, `workspace/`, plugin'ler, etkin skill'ler ve kendi
+   adlarinizi tasiyan dosyalar kalir.
+3. Onayli kalmasi gereken her plan icin `badi plan approve <slug>` komutunu
    yeniden calistirin. Onceki surumle verilen onaylar pending okunur.
-3. Kurulu her watcher icin `badi agent install <name>` komutunu yeniden
+4. Kurulu her watcher icin `badi agent install <name>` komutunu yeniden
    calistirin. O zamana kadar zamanlanmis calismalari sabitsizdir
    (`badi agent list` bunlari isaretler). Shell check'i olan bir watcher,
    terminal yokken `--yes` ister.
 
 ### Security
 
-- **Watcher raporlari `.claude/workspace/watcher-reports/` altina
-  hapsedildi.** Watcher dosyasindaki `report_to` hicbir sinir olmadan
-  cozuluyor, sonra olusturulup sonuna ekleniyordu; eklenen satirlar watcher'in
-  kendi metnini tasiyor. Watcher dosyasi klonlanan bir repoyla gelebildigi icin
-  bu alan kullanicinin yazabildigi herhangi bir dosyaya ekleme yapabiliyordu:
-  `..` ile proje disina, ya da proje icinde git hook'larina, hook
-  script'lerine, `CLAUDE.md`'ye veya ajan prompt'larina. Raporlar artik rapor
-  dizini altinda `.md` dosyasi olmak zorunda. Kural watcher yuklenirken ve her
-  okuma/yazmadan once symlink'ler cozulerek tekrar kontrol ediliyor. **Davranis
-  degisikligi:** `report_to`'su baska yeri gosteren watcher artik yuklenmiyor.
+- **Watcher raporlari `.claude/workspace/watcher-reports/` altina hapsedildi.**
+  Watcher dosyasindaki `report_to` hicbir sinir olmadan cozuluyor, sonra
+  olusturulup sonuna ekleniyordu; eklenen satirlar watcher'in kendi metnini
+  tasiyor. Watcher dosyasi klonlanan bir repoyla gelebildigi icin bu alan
+  kullanicinin yazabildigi herhangi bir dosyaya ekleme yapabiliyordu: `..` ile
+  proje disina, ya da proje icinde git hook'larina, hook script'lerine,
+  `CLAUDE.md`'ye veya ajan prompt'larina. Raporlar artik rapor dizini altinda
+  `.md` dosyasi olmak zorunda. Kural watcher yuklenirken ve her okuma/yazmadan
+  once tekrar kontrol ediliyor. **Davranis degisikligi:** `report_to`'su baska
+  yeri gosteren watcher artik yuklenmiyor.
 - **`badi agent install` TTY yokken shell watcher'i onaysiz kaydetmiyor.** y/N
   sorusu yalnizca stdin TTY iken soruluyordu; script ya da kodlama ajani keyfi
   bir komutu soru ve flag olmadan zamanlayiciya kaydedebiliyordu. TTY yoksa
@@ -65,8 +95,8 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
     sayilan `git checkout <dosya>` sonrasindaki commit ve daha sonraki bir
     `git merge`'den onceki commit.
 
-  Hook'lar kazalari azaltir. Guvenlik siniri degildirler: script dosyasinin,
-  alias'in ya da baska bir yorumlayicinin icine bakilmaz.
+  Hook'lar hatalara karsi bir emniyet agidir, guvenlik siniri degildir. Bir
+  komutun her yazilisini tanimazlar.
 - **Push'lar nereye gittigine gore de degerlendiriliyor.** `branch-guard`
   yalnizca o an checkout edilmis branch'e bakiyordu; bir feature branch'ten
   `main`'e yapilan zorla push buradan geciyordu. O kontrol duruyor; artik
@@ -98,7 +128,7 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   `..` iceren bir ad baska yerdeki bir dizini siliyordu. `remove`, `show` ve
   `install` artik tek bir duz dizin adi olmayan her seyi reddediyor. Symlink
   olan bir plugin'i kaldirmak linki siliyor, hedefine dokunmuyor. `install`
-  dizini kaynagin son parcasiyla adlandiriyor; `../my-plugin` gibi bir kaynak
+  dizini kaynagin son parcasiyla adlandiriyor; `owner/my-plugin` gibi bir kaynak
   `.claude/plugins/my-plugin` altina kuruluyor.
 - **WordPress kimlik bilgisi dosyasi kullaniciya ozel.** `badi wp`,
   `wp-sites.json`'in izinlerini yalnizca dosyayi olustururken ayarliyordu; var
@@ -125,14 +155,27 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   `.env.*`, `.npmrc`, `.netrc`, SSH ozel anahtarlari ve `*.pem` / `*.key` /
   `*.p12` / `*.pfx` atlaniyor. Yedek, asil dosyanin ignore kurallarinin
   eslesmedigi bir adla ikinci bir duz-metin kopyaydi.
+- **`backup-before-write` yalnizca projenin normal dosyalarini kopyaliyor.**
+  Symlink olan ya da projede linklenmis bir dizinin arkasinda duran bir dosya
+  yedeklenmiyor; boylece bir kimlik bilgisi dosyasinin ya da makinede baska
+  yerdeki bir dosyanin icerigi baska bir adla `.claude/backups/` altina
+  girmiyor. Named pipe artik hook'u bekletmiyor. **Davranis degisikligi:** proje
+  disindaki bir dosya artik yedeklenmiyor. Proje, hook'un calistigi dizinin git
+  reposudur; bir submodule'de ya da ic ice bir repoda distaki reponun dosyalari
+  proje disi sayilir.
+- **Notebook duzenlemeleri dosya hook'larinin kapsaminda.**
+  `backup-before-write`, `completeness-gate` ve `log-changes`, `NotebookEdit`
+  icin kayitliydi ama onun alanlarini okumuyordu. Notebook artik yedekleniyor,
+  hucrenin metni sirlar icin kontrol ediliyor ve degisiklik logu "unknown" yerine
+  yolu gosteriyor. **Davranis degisikligi:** `completeness-gate` bir notebook
+  duzenlemesini reddedebilir, ornegin hucrede API anahtarina benzeyen bir sey
+  varsa.
 - **Kaynak checkout'tan calisan `badi init` / `badi update` yalnizca npm
   tarball'inin gonderdigini kuruyor.** Paketin `.claude/` dizini ozyinelemeli
   kopyalaniyordu; checkout'ta (`node bin/badi.js`, `npm link`, repodan build
   edilen imaj) bu dizin checkout'un kendi hook loglarini, yedeklerini, ajan
   bellegini, workspace notlarini ve `settings.local.json`'ini da tutuyor. Kopya
-  artik `package.json` `files` listesinden suzuluyor; buna
-  `badi agent create --template`'in kullandigi iki watcher sablonu ekleniyor.
-  npm kurulumlari hic etkilenmedi. Qwen harness'i ayni filtreyi aliyor; yeni
+  artik `package.json` `files` listesinden suzuluyor. npm kurulumlari hic etkilenmedi. Qwen harness'i ayni filtreyi aliyor; yeni
   `.dockerignore` ayni durumu repodan build edilen imajlarin disinda tutuyor.
 - **Dependency audit, proje disinda yalitilmis bir kopyada calisiyor.** Oturum
   basindaki hook ve `badi security baseline`, `npm|yarn|pnpm audit` komutunu
@@ -183,18 +226,17 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   onayli plan olarak ekliyordu; isaretci ise bir clone'un getirebilecegi bir
   dosya. `badi plan approve` artik onayi kullanicinin config dizinine, proje
   dizinine ve planin icerigine bagli olarak kaydediyor; hook yalnizca bu
-  kayitla eslesen baytlari enjekte ediyor, `badi plan status` / `list`
-  kayitsiz isaretciyi pending gosterip nedenini soyluyor. `approve`
-  onayladigi seyin yolunu, boyutunu ve hash'inin basini yaziyor, planda
-  kontrol ya da gorunmez karakter varsa uyariyor; `plan show` terminalde bu
-  karakterleri kacis dizisi olarak gosteriyor, `list` / `status` da red
-  nedenini ayni islemden gecmis tek bir kisa satir olarak basiyor. `new`,
-  `approve`, `deny` ve `reset` proje disina cikan bir `.claude/plans`'i
-  reddediyor ve plan ya da isaretci adindaki bir link uzerinden hicbir zaman
-  yazmiyor. **Davranis degisikligi:** bu surumden once onaylanan planlar
-  yeniden onaylanana kadar pending okunuyor; onay makine ve checkout basina;
-  onayli plani duzenlemek onayi geri aliyor; `approve` planin normal bir dosya
-  olmasini istiyor; `.denied` isaretcisi `.approved`'dan ustun.
+  kayitla eslesen baytlari enjekte ediyor, `badi plan status` / `list` kayitsiz
+  isaretciyi pending gosterip nedenini soyluyor. `approve` onayladigi seyin
+  yolunu, boyutunu ve hash'inin basini yaziyor, planda kontrol ya da gorunmez
+  karakter varsa uyariyor; `plan show` terminalde bu karakterleri kacis dizisi
+  olarak gosteriyor, `list` / `status` da red nedenini ayni islemden gecmis tek
+  bir kisa satir olarak basiyor. **Davranis degisikligi:** bu surumden once
+  onaylanan planlar yeniden onaylanana kadar pending okunuyor; onay makine ve
+  checkout basina; onayli plani duzenlemek onayi geri aliyor; `approve` planin
+  normal bir dosya olmasini istiyor; `.denied` isaretcisi `.approved`'dan
+  ustun; `.claude` ya da `.claude/plans` yerindeki bir symlink uzerinden
+  ulasilan plan listelenmiyor, onaylanmiyor ve enjekte edilmiyor.
 - **Zamanlayici adaptorleri girdilerini dogruluyor.** `badi agent uninstall`
   ve `badi agent remove` komut satirindaki adi denetlemeden dosya yoluna
   ceviriyordu; `..` iceren bir ad baska bir LaunchAgent plist'ini bosaltip
@@ -249,11 +291,234 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
 - **Yol kontrolleri, yolun nereye vardigini isletim sistemine soruyor.**
   Node'un `fs.realpathSync`'i, bir link hedefindeki `<link>/..` parcasini linki
   izlemeden sadelestiriyor; bu yuzden cekirdegin actigindan farkli bir dosyayi
-  gosterebiliyor. Uc kontrol buna dayaniyordu: watcher rapor dizini, plan onayi
-  ve watcher sabitlemesi; her biri bir dosyaya bakarken baska bir dosyanin
-  okunmasi ya da yazilmasi saglanabiliyordu. Artik yerel cozumleyiciyi
-  kullaniyorlar, anahtarlarini proje dizininden turetiyorlar ve yolu ikinci kez
-  okumak yerine dogruladiklari baytlar uzerinde calisiyorlar.
+  gosterebiliyor. Plan onayi ve watcher sabitlemesi buna dayaniyordu. Artik
+  yerel cozumleyiciyi kullaniyorlar, anahtarlarini proje dizininden
+  turetiyorlar ve yolu ikinci kez okumak yerine dogruladiklari baytlar uzerinde
+  calisiyorlar.
+- **badi bir projedeki symlink'ler uzerinden artik yazmiyor, silmiyor ve
+  kopyalamiyor.** Kural `init`, `update`, `commands`, `skills`, `statusline`,
+  `plugin`, `plan`, `agent create` / `remove`, watcher raporlari,
+  `outputstyle`, `kb graph`, `design`, `security init --ci`, `content`,
+  `gh sync`, `changelog --write`, `mobile version bump`, `ai translate`,
+  `publish`, `release sync-manifest` ve skill bundler icin, butun harness'larda
+  gecerli. Linklenmis bir dizin, oraya bir sey yazilmadan once komutu
+  durduruyor ve mesaj dizini adiyla soyluyor; `init` ve `update` tek bir
+  dosyanin adindaki linki uyariyla atliyor, `--force` ile de. **Davranis
+  degisikligi:** proje icinde kalan linkler de, bilerek kurdugunuz linkler de
+  reddediliyor; ornegin ortak bir dizini gosteren `.claude/skills`. O yere
+  gercek bir dizin ya da dosya koyup komutu yeniden calistirin. Linklenmis bir
+  `.claude/workspace`, `init` ve `update`'i durdurmuyor; yalnizca gorev panosu
+  sablonu eklenmiyor. `badi doctor`, linklenmis bir `.claude/hooks`'ta
+  basarisiz oluyor. Hala link uzerinden okuyan yerler `SECURITY.md`'de yaziyor.
+- **Baska bir kurucunun `.claude/skills` icine linkledigi skill'lere
+  dokunulmuyor.** `badi skills` her birini badi'nin yonetmedigi bir link olarak
+  gosteriyor; `add`, `clear` ve `auto-install` bunlara dokunmuyor,
+  `remove <name>` yalnizca linki siliyor, `badi doctor` ve `badi update` de
+  `allowed-tools` satirlarinin kontrol edilmedigini soyluyor. **Davranis
+  degisikligi:** `.claude/skills` ya da `.claude/skills-vault`'un kendisi link
+  ise skill listeleyen alt-komutlar 1 ile cikiyor, MCP araclari hata
+  donduruyor. `auto-install`, bir skill eklenemediginde de 1 ile cikiyor.
+- **Metni baska yere aktarilan dosyalar link uzerinden okunmuyor.** Skill
+  router, `badi skills available` ve MCP araclari, link olan ya da 128 KiB'tan
+  buyuk skill ve komutlari disarida birakiyor. MCP kaynaklari bir proje
+  dosyasini yalnizca en fazla 1 MiB'lik normal bir dosyaysa donduruyor.
+  `badi ai translate`, link olan ya da projede bir linkin arkasinda duran
+  kaynagi reddediyor; `badi design lint`, `export` ve `show`,
+  `badi outputstyle list` ve `badi content post --template` de projedeki
+  linkleri reddediyor. `..` iceren bir sablon adi kabul edilmiyor.
+- **Daha cok komut link uzerinden listelemiyor ve okumuyor.** `badi agent list`,
+  `status`, `run`, `tail` ve `install`; `.claude`, `.claude/watchers` ya da tek
+  bir watcher dosyasinin yerindeki symlink'i reddediyor, arkasindan hicbir sey
+  gostermiyor ve calistirmiyor. `plugin`, `commands`, `content`, `kb`,
+  `ai token`, `ai prompt-test`, `ai memory-diff`, `dev bundle`,
+  `dev docker-lint`, `dev env-check`, `release` ve `publish` linki izlemek
+  yerine adini soyluyor. `badi list`, link olan bir dizinin arkasindakileri
+  listelemek yerine onun link oldugunu yaziyor, linklenmis skill ve plugin'leri de
+  adiyla soyluyor. `badi plan list` ve `status`, linklenmis plan ya da isaret
+  dosyasini adiyla soyluyor ve silinmesi gerektigini belirtiyor; `plan status`
+  JSON'unda bunlar yeni `links` alaninda. **Davranis degisikligi:** komutun
+  ihtiyac duydugu bir dizin ya da dosya link ise komut 1 ile cikiyor, bilerek
+  linklediginiz bir `.env` icin de. `badi list` ve `ai token` onsuz devam ediyor,
+  `ai token` linklenmis bir `CLAUDE.md`'yi saymiyor. `plugin doctor` linklenmis
+  bir plugin icin, `content post` ise ayni icerik var mi diye baktigi dizinlerden
+  biri link oldugunda 1 ile cikiyor (`--force` bu kontrolu atliyor). Linkin
+  arkasindaki kurulu bir watcher artik zamanlanmis calismiyor. `content`
+  komutlari 10 MiB'tan buyuk dosyalari notla disarida birakiyor; `badi kb` boyle
+  bir dosyayi standart hataya adiyla yaziyor ve linklerini disarida birakiyor.
+- **Skill'ler salt okunur on onayla geliyor.** Bir skill'deki `allowed-tools`,
+  skill etkinken Claude Code'un sormadan kullanabilecegi araclari listeler.
+  Gonderilen 63 skill'in hepsi artik yalnizca `Read`, `Grep` ve `Glob`
+  listeliyor; onceden 62'si daha fazlasini listeliyordu. `badi update`, kurulu
+  kopyalarda (`.claude/skills-vault/` ve `.claude/skills/`) bu satiri, eski bir
+  badi'nin o skill icin gonderdigi satirla birebir ayniysa degistiriyor ve
+  degistirdigi her dosyayi listeliyor; kopya saklanmiyor, ozellestirdiginiz
+  satir kaliyor. `badi doctor`, okumadan fazlasini sinirsiz on onaylayan etkin
+  skill'ler icin uyariyor, kendi skill'leriniz de buna dahil;
+  `Bash(git status *)` gibi kapsami belirli bir kural kabul ediliyor. Bundler
+  ayni salt okunur varsayilani kullaniyor ve daha genis bir listede uyariyor.
+  **Davranis degisikligi:** bir badi skill'i komut calistirmadan, dosya
+  degistirmeden ya da web'i kullanmadan once Claude Code artik kendi izin
+  ayarlariniza gore soruyor.
+- **Komut guard'lari her zaman sinirli surede yanit veriyor.** `guard-bash` ve
+  `branch-guard` bir komutu uzunluguyla orantili surede kontrol ediyor ve
+  yaklasik uc saniye sonra okumayi birakiyor; yaptiklari `git` cagrilarinin da
+  sure siniri var. **Davranis degisikligi:** sonuna kadar kontrol edilemeyecek
+  kadar uzun ya da ic ice bir komut, bolunmesi istenerek reddediliyor. `git`
+  yaklasik bes saniye icinde yanit vermezse `branch-guard` hangi branch'te
+  olundugunu bilemiyor; bu yuzden commit'leri, zorla push'lari ve buna bagli
+  diger push'lari reddediyor; yeniden deneyin. Diger komutlar geciyor. Bir
+  satirdaki `git` komutlari birden cok dizinde calisiyorsa guard'in soracagi sey
+  artiyor; yavas bir `git` bu yuzden feature branch'te de bu redde ("git did not
+  answer in time") yol acabilir. Boyle bir satiri bolun ya da yeniden deneyin.
+- **`branch-guard` komutun gosterdigi repoyu degerlendiriyor.** `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `--git-dir` ve `--work-tree`'yi izliyor;
+  bir commit'i ya da acik branch'in zorla push'unu o reponun branch'ine gore de
+  degerlendiriyor. Bir dizinin hangi repoya ait oldugunu `git`'e soruyor; ayni
+  satirda daha once yapilan bir branch degisimi, submodule'lerde ve
+  `core.worktree` ile de, sonraki commit ya da push icin sayiliyor. `git` bunu
+  zamaninda soylemezse buna bagli commit'ler ve zorla push'lar reddediliyor.
+  **Davranis degisikligi:** komutun hangi repoda calistigini
+  anlayamadiginda, ornegin girilemeyen bir dizine `cd`'den sonra, commit'leri ve
+  branch adi vermeyen zorla push'lari reddediyor, feature branch'lerde de. O
+  durumda `git`'i reponun icinden calistirin.
+- **Komut guard'indaki bir ic hata komutu reddediyor.** `guard-bash` ya da
+  `branch-guard` bir komutu kontrol ederken hata alirsa komutu gecirmek yerine
+  reddediyor ve bunu soyluyor. Baslayamayan, sonlandirilan ya da suresi dolan
+  bir guard komutu yine durdurmuyor.
+- **Guard'lar daha cok komutu reddediyor.** **Davranis degisikligi**, yeni
+  reddedilenler: kok ya da ev dizininden baslayan, ya da calisma dizininden
+  veya bir ust dizinden, silmeden once onu daraltan bir kosul (ad, yol, yas,
+  boyut, sahip, izin, link sayisi ya da `-empty`; tek basina `-type` yetmez)
+  olmadan baslayan `-delete` ya da `-exec rm`'li `find`, ciktisi `xargs rm`'e
+  pipe edildiginde de; `parallel` ya da `fd` uzerinden zorla ozyinelemeli
+  silme; bir kimlik bilgisi dosyasini `scp`, `rsync`, `sftp`, `ftp`, `socat` ya
+  da httpie ile, ya da daha cok `curl` ve `wget` secenegi ve pipe ile gondermek
+  (alisilmis adlariyla SSH ozel anahtarlari ve `.netrc` artik kimlik bilgisi
+  dosyasi sayiliyor); ayni komut satirinda kaydedilip calistirilan ya da
+  calistirilmak uzere `python`, `node`, `perl`, `ruby` ya da `php`'ye pipe
+  edilen indirme; bir git alias'i, `git send-pack` ya da `-c` ayariyla zorla
+  push; `git reset --hard` ve `git clean`'in kisaltilmis yazilislari; 777'ye
+  esit `chmod` bicimleri ve herkese yazma izni veren her ozyinelemeli `chmod`;
+  `sudo sh -c` icindeki `rm`, `chmod` ve `chown`; `npm exec --yes rimraf`,
+  `mke2fs` ve `newfs`. `-path './*'` ya da `-size +0` gibi her sey icin dogru olan
+  bir kosul `find`'i daraltmis sayilmiyor; adi ya da dizini ozel anahtar
+  dusunduren `.pem` dosyalari (ornegin `private-cert.pem`) kimlik bilgisi
+  dosyasi sayiliyor; `rimraf`, `npm:rimraf` olarak, yol olarak ve
+  `-c 'rimraf ...'` icinde de taniniyor. Ornegin `find . -name '*.log' -delete`, indirmeden sonra
+  `python -m json.tool`, public bir anahtari ya da `fullchain.pem` gibi bir
+  sertifikayi kopyalamak ve ozel anahtarla oturum acmak hala serbest.
+- **Yeni guard'lar oncekilerle karsilastirildi.** Son hali ve onceki surum, 35
+  repo duzeninde 42.000 rastgele komut dizisinden ve sabit listelerden yaklasik
+  14.600 kontrolden gecirildi; onceden reddedilip simdi izin verilen komut
+  cikmadi. Onceki surumun izin verdigi yaklasik 940 gunluk komutluk listeden
+  hicbirini reddetmiyor. Bu surumun biraz daha erken bir haliyle denenen yaklasik
+  1.000 komutluk ikinci bir listeden 11'i yeni reddedildi. Bu, denenenlerde
+  bir gerileme olmadigini gosterir; her tehlikeli komutun yakalandigini
+  gostermez.
+- **`design`, `dev deps`, `wp` ve `plugin install`'in ne calistiracagina artik
+  proje ayarlari karar vermiyor.** `badi design lint` ve `export` sabitlenmis
+  paketlerini bos, ozel bir dizinde calistiriyor; `badi plugin install` git'i
+  ve npm'i boyle bir dizinde, npm'i paket script'leri olmadan calistiriyor. Bir
+  npm script'inden baslatildiklarinda bu komutlar npm'in aktardigi npm
+  ayarlarini da birakiyor, kendi kucuk harfli `npm_config_*` degiskenleriniz
+  dahil; o durumda neyin kapsanmadigi `SECURITY.md`'de yaziyor. `badi dev deps`
+  guncellemeleri dependency audit ile ayni yalitilmis kopyada ariyor. WP-CLI ev
+  dizininizden calisiyor, projedeki bir `wp-cli.yml` yuklenmiyor. **Davranis
+  degisikligi:** `badi dev deps` bir lockfile istiyor, `node_modules` yerine
+  lockfile'daki surumleri karsilastiriyor, birden cok lockfile varsa sirayla
+  npm, yarn, pnpm seciyor, kendi varsayilan registry'sini ayarlayan projeyi
+  kontrol etmiyor (nedenini yaziyor) ve kontrol basarisiz oldugunda ya da
+  `--apply-patch` ise yaramadiginda 1 ile cikiyor. `--apply-patch` hala
+  projenin paket yoneticisini ve ayarlarini kullaniyor, bunu da once soyluyor.
+  `badi wp add --path` mutlak yol sakliyor. `badi design init --out` proje
+  disindaki bir yolu reddediyor.
+- **`badi plugin install` belirli kaynaklari kabul ediyor.** Bunlar: istege
+  bagli surumle npm paket adi, GitHub reposu (`owner/repo`, `github:owner/repo`
+  ya da URL) ve git reposu (`git+https`, `git+ssh`, `ssh://`, `git://` ya da
+  `.git` ile biten herhangi bir URL ya da yol). `owner/repo` artik npm
+  uzerinden degil, GitHub'dan clone ediliyor. **Davranis degisikligi:** yerel
+  dizinler, `.tgz` dosyalari, tarball URL'leri, `gitlab:` kaynaklari, npm
+  alias'lari ve `#ref` sonekleri, kabul edilen bicimlerin listesiyle
+  reddediliyor. Yerel bir dizindeki plugin icin yolu `.git` ile biten bir git
+  reposu kullanin. npm paketi, onceki gibi, `.tgz` arsivi olarak saklaniyor ve
+  acilmiyor; komut artik plugin kuruldu demek yerine bunu soyluyor.
+- **`badi secret-scan` daha cok dosyayi kapsiyor.** Artik `.mcp.json` ve `.npmrc`
+  gibi nokta ile baslayan dosyalari ve `.claude/` dizinini, komut ve skill'ler
+  dahil, tariyor; yalnizca badi'nin ayni dosyada gonderdigi ornek degerler
+  disarida kaliyor. `.claude/` altindaki loglar, yedekler, worktree'ler ve iki
+  vault atlaniyor; her calisma neyi taramadigini yaziyor. **Davranis
+  degisikligi:** tarama ve onunla birlikte `badi security baseline`, onceden
+  gecen bir projede bulgu verip 1 ile cikabilir. JSON ciktisinda
+  `scanned.skipped` ve `scanned.shippedExamples` alanlari yeni.
+- **Projeden ya da plugin'den gelen metin daha cok komutta terminali yeniden
+  cizemiyor.** `agent run` / `tail` / `status`, `plugin`, `kb`, `content`,
+  `commands`, `outputstyle`, `ai token`, `ai prompt-test`, `ai review`,
+  `secret-scan`, `dev env-check`, `dev bundle`, `dev api-test`, `release check`,
+  `publish` ve `plan`, kontrol ve bicim karakterlerini gorunur kacis dizisi olarak
+  basiyor. **Davranis degisikligi:** bir watcher komutunun renkli ciktisi
+  `\u001b[31m` gibi metin olarak gorunuyor; `badi content open --cat`'te
+  zero-width joiner ile birlesen emojiler ayriliyor.
+- **`/plugin`, `/changelog-gen` ve `/release` disariya giden adimlardan once
+  soruyor.** `/plugin` yalnizca `badi plugin install` ile kuruyor, plugin
+  icerigini guvenilmez sayiyor ve `settings.json`'i hic duzenlemiyor; yeni bir
+  plugin, her ajan, komut ya da skill icin evet diyene kadar etkin degil, hook
+  icin de kendinizin ekleyecegi girdiyi veriyor. `/changelog-gen` changelog'u,
+  `/release` notlari yazdiktan sonra duruyor. Commit, push, tag, GitHub release
+  ve publish'in her biri ayri ve acik bir evet istiyor.
+- **Daha cok komut once soruyor.** **Davranis degisikligi:** `/hotfix`,
+  degisikliklerinizi stash'lemeden, commit'ten ve push ile pull request'ten
+  once soruyor. `/deps-update` varsayilan olarak yalnizca raporluyor;
+  guncellemeleri uygulamak, zorla audit fix ve commit, `--apply` ile de, ayri
+  ayri evet istiyor. `/ship` "Ship now?" diye soruyor; evet yoksa, kimsenin
+  yanit veremedigi bir calismada oldugu gibi, komut ve release-manager ajani
+  yalnizca komutlari yaziyor. `/review --comment` yorumlari gosteriyor ve
+  yalnizca flag ile degil, evetten sonra gonderiyor. `/conv-commit`, `/wp`
+  (guncellemeler), `/mobile` (yukleme ve yayin), `/api-test` (uzak bir sunucuda
+  veri degistirebilen istekler), `/tasks`, `/unstick` ve `/refactor`,
+  makinenizden cikan ya da geri alinamayan adimlardan once soruyor. Bu
+  komutlarin zaten bulundugu bir proje yeni surumlerini yalnizca
+  `badi update --force` ile aliyor; eskilerin kopyasi saklanmiyor.
+- **Guvenlik komutlari, ajanlari ve skill'leri sirlari degerleri olmadan
+  raporluyor.** Dosyayi, satiri ve turu yaziyorlar; log dosyalarinda, notlarda
+  ve pull request yorumlarinda da. `/secret-scan` rotasyonu ve gecmis
+  temizligini oneriyor, kendisi yapmiyor. `badi secret-scan` bir eslesmenin en
+  fazla ilk dort karakterini basiyor; `badi dev api-test` kimlik bilgisi
+  tasiyabilen istek basliklarinin ve `Set-Cookie`'nin degerlerini gizliyor.
+  `/ai-review`, staged diff gonderilmeden once bir sir taramasi calistiriyor.
+  security-check skill'leri `security-report/` dizinini git'te ignore etmeyi
+  oneriyor.
+- **API anahtarlari ve baslik degerleri hata mesajlarina girmiyor.**
+  `badi ai review` ve `badi ai translate` API anahtarinin basindaki ve sonundaki
+  bosluklari atiyor, icinde bosluk ya da kontrol karakteri olan anahtari istekten
+  once reddediyor ve anahtari hicbir hatada yazmiyor. `badi dev api-test`, satir
+  sonu iceren bir baslik degerini reddediyor; sunucunun yaniti ya da bir hata,
+  kimlik bilgisi tasiyan bir basligin degerini aynen, JSON kacisli ya da yuzde
+  kodlu olarak tekrarlarsa yerine `[hidden]` gosteriyor. Base64 ya da HTML
+  entity'leri gibi baska kodlamalar taninmiyor.
+- **`badi dev api-test`, URL'ye yazilan kullanici adini ve parolayi basmiyor.**
+  Istek satiri, hatalar ve yonlendirme hedefi `[hidden]@` gosteriyor; 4 ya da
+  daha fazla karakterli bir parola, bir yanit ya da hata onu ayni uc bicimden
+  biriyle tekrarlarsa da gizleniyor.
+- **Hook loglari girdi basina tek satir tutuyor, hook'lar takili kalmiyor.**
+  Log girdisindeki kontrol karakterleri kacis dizisi olarak gosteriliyor,
+  girdiler 2.000 karakterde kesiliyor, yaklasik 1 MB'i asan loglar oturum
+  basinda kirpiliyor. Hook'lar yanit vermeyen `git`, `badi` ya da paket
+  yoneticisi surecini sonlandiriyor; prompt router butun aramalarina toplam 12
+  saniye veriyor ve sonrasinda bir sey eklemiyor; `.claude/` altindaki isaret
+  ve ajan dosyalari yalnizca sinirli boyutta normal dosyaysa okunuyor.
+  Compaction'dan sonra isaret dosyasindan yalnizca bir zaman damgasi aliniyor.
+  Proje disina yazma uyarisi dosyalari adiyla soyluyor, aygitlari ve gecici
+  dizinleri disarida birakiyor.
+- **Olay gunlugu hata mesaji saklamiyor.** Basarisiz bir komut yalnizca hatasinin
+  kodu ya da sinif adiyla kaydediliyor. Yeni girdilerde `error_message` alani yok.
+- **security-review workflow sablonu checkout action'ini sabitliyor.**
+  `badi security init --ci` artik commit SHA'si kullanan ve is token'ini
+  checkout'ta birakmayan bir workflow yaziyor. Eskisi duran bir projede yeni
+  surumu almak icin `--force` ile yeniden calistirin.
+- **Ic calisma notlari artik repoda degil.** Uc gunluk not ve bir analiz notu
+  izlenen dosyalardan cikarildi; npm paketine hic girmemislerdi. Checkout'tan
+  build edilen imajlar artik ic ice `.git` dizinlerini, `_bootstrap` dizinini ve
+  yerelde etkinlestirilen skill'leri icermiyor.
 - **Bagimliliklar (yalnizca lockfile).** `npm audit fix`: production
   advisory'leri 5 → 0 (`figlet`, `node-html-parser` ve selector yigini). Kalan
   11'in hepsi (biri critical, `vite`'ta) npm paketine girmeyen dev-only
@@ -271,12 +536,12 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   olsun olmasin bir set olarak degistiriyor. Onceki kopyalar
   `.claude/backups/hooks-before-update-<tarih>-<saat>/` altina kaydediliyor
   (en yeni bes tanesi tutuluyor, oturum basi temizligi bunlara dokunmuyor),
-  `--dry-run` neyin degisecegini listeliyor. `--force` olmadan `settings.json`,
+  `--dry-run` neyin degisecegini listeliyor. `--force` olmadan
   badi'nin gondermedigi hook dosyalari ve var olan diger her dosya eskisi gibi
-  korunuyor. Bir script degistirilemezse `update` orada duruyor, neyin
+  korunuyor; `settings.json`'daki eski hook kayitlari ve skill'lerdeki eski
+  `allowed-tools` satirlari bunun disinda (ikisinin de kendi maddesi var). Bir script degistirilemezse `update` orada duruyor, neyin
   degistirilip neyin degistirilmedigini listeliyor ve 1 ile cikiyor; `.claude`
-  ya da `.claude/hooks` proje disina cikan bir link ise hicbir hook script'ini
-  degistirmeden yine 1 ile cikiyor. `badi doctor`'a, gonderilen bir hook
+  ya da `.claude/hooks` bir symlink ise hicbir sey yazmadan yine 1 ile cikiyor. `badi doctor`'a, gonderilen bir hook
   script'i kurulu paketten farkliysa basarisiz olan yeni bir kontrol eklendi.
   **Davranis degisikligi:** gonderilen bir hook script'indeki yerel duzenleme
   `badi update` ile uzerine yaziliyor (ozellestirmek icin dosyayi baska bir
@@ -284,6 +549,83 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   CLI'ninkinden eski olan projede `badi doctor` 1 ile cikiyor. **Mevcut
   projeler bu surumun hook tarafindaki duzeltmelerini `badi update`'i bir kez
   calistirarak aliyor.**
+- **`badi update`, `.claude/settings.json` icindeki eski hook kayitlarini
+  onariyor.** Eski bir badi ile kurulan projeler hala bakimi yapilmayan `.sh`
+  hook'larini ya da goreli yolla `.mjs` hook'larini cagiriyordu; yenilenen
+  script'ler bu yuzden kullanilmiyordu. `update` artik tam olarak bu eski
+  komutlari, hic eslesmeyen `new` ve `resumed` `SessionStart` matcher'larini
+  (artik `startup|clear` ve `resume|compact`) ve eski timeout'lari yeniden
+  yaziyor. Her degisikligi listeliyor, once hook script'lerinin yedek dizinine
+  bir kopya kaydediyor ve dosyanin kalanini, `onFailure` alani dahil, oldugu gibi
+  birakiyor. `--dry-run` listeyi gosteriyor. **Davranis degisikligi:**
+  `settings.json`'i commit eden bir proje diff gorecek; eski hook'larin
+  gecirdigi komutlar reddedilebilir; hic calismamis oturum basi hook'lari
+  calismaya basliyor, paket registry'sine gunde bir kez baglanan dependency audit
+  dahil (`BADI_NO_DEP_AUDIT=1` kapatiyor). Sonrasinda yeni bir Claude Code
+  oturumu acin. `settings.local.json` hic degistirilmiyor.
+- **`badi update` bu onarimi bitiremezse 1 ile cikiyor.** Eski bir `.sh` kaydi
+  kaldiginda, `settings.local.json` icinde olsa da (girdileri adiyla soyluyor;
+  o dosyayi elle duzeltin), ya da `settings.json` link oldugunda, 1 MiB'tan
+  buyuk oldugunda ya da gecerli JSON olmadiginda "Update incomplete" yaziyor.
+  Ayni anahtari iki kez iceren dosya yeniden yazilmiyor; elle duzeltip komutu
+  yeniden calistirin.
+- **`badi doctor` hook'larin nasil kaydedildigini kontrol ediyor.** **Davranis
+  degisikligi:** `settings.json` ya da `settings.local.json` hala eski bir
+  `.sh` hook'unu cagiriyorsa basarisiz oluyor ve 1 ile cikiyor. Goreli hook
+  komutlari, hic eslesmeyen `SessionStart` matcher'lari, eski timeout'lar, Bash
+  araci icin kaydedilmemis guard'lar ve `disableAllHooks` icin uyariyor.
+  `async`, `asyncRewake`, bir `if` alani ya da bir saniyenin altinda bir
+  timeout yuzunden her komutu durduramayan kayitli guard'lar icin de uyariyor.
+  Qwen Code'da, `.qwen/settings.json` guard'lari kaydetmiyorsa uyariyor ve
+  eklenecek blogu yaziyor. `badi update`'in ise yaramayacagi yerde neyin elle
+  duzeltilecegini soyluyor. Symlink olan bir ayar dosyasinin icerigi ne
+  degerlendiriliyor ne de basiliyor; okunmayan bir dosyaya ihtiyac duyan
+  kontroller "not known" diyor.
+- **`badi update` projeyi korumayan hook'lari adiyla soyluyor.** Sonunda,
+  Claude Code ve Qwen Code icin, kaydedilmemis ya da her komutu durduramayan
+  guard'lari ve `disableAllHooks`'u listeliyor; Qwen Code icin `"enabled": false`
+  ya da `hooks.disabled` ile kapatilan guard'lari da. Bir ayar dosyasinda iki kez
+  gecen anahtari satiriyla soyluyor ve guard'lari gizliyorsa bunu belirtiyor.
+  `badi doctor` da aynisini bildiriyor. Bu, cikis kodunu degistirmiyor. `update`,
+  `.claude/settings.json`'i guncelleyemediyse guard'lari elle eklemenizi
+  istemiyor: dosyayi duzeltip yeniden calistirin.
+- **`badi update` dokunmadigi komut ve ajanlari soyluyor.** Gonderilenlerden
+  farkli olan slash komutlarini ve ajanlari sayiyor, onlari degistiren komutu
+  yaziyor ve bu komutun hangi dosyalari kopyasiz degistirdigini, hangilerini once
+  kaydettigini arac arac listeliyor. `badi update --force` ayni listeleri
+  basiyor. `badi doctor` sayiyi gosteriyor.
+- **`badi doctor` daha az yanlis uyari veriyor.** Mutlak yolla kaydedilmis Qwen
+  Code hook'larini kabul ediyor, eksik bir `.cursor/mcp.json` ya da
+  `.gemini/settings.json`'i istege bagli sayiyor ve hook'larin bash
+  gerektirdigini artik soylemiyor. Okuyamadigi bir `settings.json` icin
+  `badi update` onermek yerine dosyayi elle duzeltmenizi istiyor.
+- **`badi agent status --format json`, bir watcher'in raporuna ulasilamadiginda ya
+  da rapor okunamadiginda 2 ile cikiyor.** Bir rapora yazilmis uyarilarda cikis
+  kodu yine 0; metin bicimi onceki gibi her uyarida 2 ile cikiyor.
+- **Hook timeout'lari saniye olarak yaziliyor.** Claude Code'un okudugu birim bu;
+  eski sablonlarda milisaniye degerleri vardi. Guard'lar ve bir aractan once
+  calisan diger hook'lar 30, dependency audit 90 saniye aliyor. Qwen Code
+  ayarlari milisaniyede kaliyor, cunku eski surumleri yalnizca bunu okuyor.
+- **`badi update --force` once `settings.json` ve `CLAUDE.md`'yi kaydediyor.**
+  Kopyalar `.claude/backups/hooks-before-update-<tarih>-<saat>/` altina gidiyor ve
+  cikti bunlari adiyla soyluyor. Qwen Code icin `.qwen/settings.json` ve
+  `QWEN.md`'yi de kaydediyor. Bir kopya yazilamazsa hicbir seyin uzerine
+  yazilmiyor. `.claude` dizini olmayan bir projede kopya alinmiyor, cikti bunu
+  soyluyor.
+- **Birden cok harness'ta red, calismanin nerede durdugunu soyluyor.** `init` ve
+  `update`; reddeden harness'i, tamamlanip degisikliklerini koruyanlari ve
+  baslamayanlari listeliyor.
+- **Update check basarisizliktan sonra bir saat bekliyor.** Onceden registry'ye
+  ulasilamadigi surece her komutta yeniden baglanmayi deniyordu.
+- **Paket icerigi.** Bos `prepare` script'i kaldirildi. Iki watcher sablonu ve
+  GitHub Actions sablonlari (`dist/github-actions/`) artik npm paketinin
+  parcasi. `init` ve `update` watcher sablonlarini projeye kopyalamiyor;
+  `badi agent create --template` bunlari paketten okuyor.
+- **`badi release check` test paketine iki yerine 15 dakika veriyor** ve sure
+  doldugunda, ya da testler veya lint cok fazla cikti yazdigi icin
+  durduruldugunda, bunu soyluyor.
+- **`make clean` `package-lock.json`'i koruyor,** `make install` da tam olarak
+  kilitli surumleri kuruyor.
 - **Hook dizini onu hangi badi'nin yazdigini kaydediyor.** `badi init` ve
   `badi update` surumu `.claude/hooks/.badi-hooks-version` dosyasina yaziyor.
   Eski bir CLI daha yeni bir seti degistirmiyor: `update` 1 ile cikiyor ve
@@ -377,6 +719,38 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   olsun siliniyordu. Isaretci artik tam satir olarak eslestiriliyor, onunla
   birlikte yalnizca badi'nin kendi is satiri gidiyor; cron isi de `/tmp`
   altindaki sabit bir ad yerine badi'nin log dizinine yaziyor.
+- **Okunamayan bir crontab bos sayiliyordu.** `badi agent install` ve
+  `uninstall` bu durumda kullanicinin diger girdilerinin yerine gecebiliyordu.
+  Ikisi de artik crontab'i degistirmeden duruyor. **Davranis degisikligi:**
+  `uninstall` ve `remove`, bir isin kayitli olup olmadigini anlayamadiginda, baska
+  bir zamanlayici temizlenmis olsa da, 1 ile cikiyor ve zamanlayiciyi adiyla
+  soyluyor; `remove` watcher dosyasini yine siliyor. `badi agent list` bu
+  durumda `[not installed]` yerine kaydin bilinmedigini gosteriyor. Gecerli UTF-8
+  olmayan bir crontab baytlarini koruyor; 10 saniye icinde yanit vermeyen bir
+  crontab programi hata olarak bildiriliyor. Yazma icin sure 120 saniye, cunku
+  macOS once izin isteyebiliyor; sure dolarsa mesaj, yeniden denemeden once
+  `crontab -l` ciktisina bakmanizi soyluyor.
+- **Basarisiz bir bellekten cikarma temizlendi diye bildiriliyordu.**
+  `badi agent uninstall`, launchd ya da systemd isi bellekten cikaramadiginda
+  artik uyariyor.
+- **Ulasilamayan ya da okunamayan bir watcher raporu `agent status`'ta
+  gorunmuyordu.** Artik uyari olarak gosteriliyor, raporun adinda dosya olmayan
+  bir sey durdugunda da. `badi agent run`, raporun nereye gidecegini check'lerden
+  once kontrol ediyor ve rapor yazilamadiginda sonuclari yine basiyor.
+- **`/tmp/` altindaki projelerde yedek alinmiyordu.** `backup-before-write`, tam
+  yolunda `/tmp/` gecen her dosyayi atliyordu. Projedeki bir dosya icin artik
+  yalnizca proje icindeki bir `tmp` dizini atlaniyor.
+- **Araclarla uyusmayan prompt'lar.** `security-scanner` ve
+  `performance-profiler` ajanlari, yazamayacaklari bir log dosyasi yerine
+  raporlarini cagirana donduruyor. `/api-test` CLI'nin neyi gizledigini dogru
+  anlatiyor, `content` skill'i Ingilizce raporluyor, `design-tokens` skill'i
+  `badi design init` oneriyor ve `badi design --help`'e yonlendiriyor;
+  `project-health` ve `deploy-watchdog` sablonlarindan olusturulan yeni
+  watcher'larin kod bloklari calisiyor. `project-health` sablonu artik test
+  check'inin, test script'i olmayan bir projede her calismada uyari verdigini
+  soyluyor.
+- **Yarida kesilen bir calisma ozel calisma dizinini birakabiliyordu.** En az 24
+  saat sonraki bir calisma onu siliyor.
 - **`badi plan list` basibos bir dosyada hata veriyordu.** `.claude/plans/`
   icindeki `README.md` gibi bir dosya komutu dusuruyordu. Plan slug'i olmayan
   adlar atlaniyor ve tek satirda sayiliyor.
@@ -396,6 +770,59 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   temizlikten once bitiriyordu. Artik yalnizca o adim atlaniyor. XDG
   tanimlamasinin gecersiz saydigi goreli bir `XDG_CONFIG_HOME`, proje icinde
   cozulmek yerine hook'lar ve plan onaylari tarafindan yok sayiliyor.
+- **`badi agent install`, zamanlayici isi reddettiginde basari bildiriyordu.**
+  launchd, systemd ya da Windows Task Scheduler'in reddi artik bir hata ve onceki
+  is dosyalari geri konuyor. Bu, ornegin macOS'ta grafik oturum olmadan SSH
+  uzerinden olabiliyor. Bu sirada onceki bir launchd isi bellekten cikarildiysa
+  mesaj bunu ve isi yeniden kaydeden komutu soyluyor. Windows'ta
+  `badi agent uninstall`, gorev silinemediginde basarisiz oluyor.
+- **npm kurulumunda calismayan komutlar.** `badi taste show` ve
+  `badi taste status`, paketle gonderilmeyen bir dizine bakiyordu;
+  `badi agent create --template` ve `badi security init --ci`'nin sablonlari
+  eksikti. `badi taste status` artik badi paketindeki varyantlari ve ayrica
+  skill'in projede etkin olup olmadigini bildiriyor.
+- **`badi statusline`, okuyamadigi bir `settings.json`'in yerine yenisini
+  yazabiliyordu;** bu da butun hook'lari dusuruyordu. Artik hatayla duruyor.
+- **`badi skills auto`, eski bir badi'nin router girdisini tanimiyordu.** Artik
+  taniyor; `off` ayni gruptaki diger hook'lari koruyor. Yalnizca okuyan
+  `badi skills` alt-komutlari artik `.claude/skills` olusturmuyor.
+- **Claude Code plugin'inin hook'lari, dizininde bosluk varsa baslamiyordu.** Yol
+  artik tirnak icinde.
+- **`badi mobile version bump`, bir dosya reddedildiginde digerlerini yari
+  degismis birakiyordu.** Artik once butun surum dosyalarini okuyor; ozeti de
+  `package.json`'in eski surumunu gosteriyor.
+- **`badi dev deps`, yarn classic'in raporunu okuyamiyordu.** Artik okuyor.
+- **Watcher'larda kenar durumlar.** Adi yerlesik bir ozellik adi olan (ornegin
+  `constructor`) watcher durumunu koruyor, watcher dosyasindaki alisilmadik bir
+  satir ayirici acik bir hata veriyor, `badi agent status` ve `tail` bir raporun
+  yalnizca son 1 MiB'ini okuyor.
+- **Baska bir arac icin kurulan proje Claude Code projesi sayiliyordu.** Bu,
+  yalnizca Qwen Code kurulu projelerde ve ornegin bir watcher icin `.claude`
+  dizini olan Cursor, Gemini, Windsurf ya da AGENTS.md projelerinde oluyordu. Duz
+  `badi doctor` orada basarisiz oluyor, duz `badi update` Claude Code dosyalari
+  ekliyordu. Baska bir aracin dosyalari varken ikisi de Claude Code'u artik
+  yalnizca `CLAUDE.md`, `.claude/CLAUDE.md`, `.claude/settings.local.json` ya da
+  `.claude/settings.json` varsa hesaba katiyor. Bu son dosya, Qwen Code
+  kurulumunun yaninda yalnizca badi 1.37.0 oncesindense sayiliyor, cunku sonraki
+  surumler onu Qwen Code icin de yaziyor. Bu surumle kurulan bir Qwen Code projesi
+  boylece yalnizca Qwen Code projesi olarak kontrol ediliyor. 1.37.0 ile 1.38.1
+  arasinda kurulan da oyle, ama her duz `update` ve `doctor` Claude Code'un
+  disarida birakildigini, bunun neden kesin olmadigini ve proje onu kullaniyorsa
+  gereken komutu (`badi update --harness claude`) da yaziyor. Bu not cikis kodunu
+  degistirmiyor. 1.37.0 ya da sonrasindan kalma, Qwen Code dosyalari da olan ve
+  `CLAUDE.md`'sini kaybetmis bir Claude Code projesi ayni gorunuyor ve yalnizca
+  Qwen Code sayiliyor; o komut dosyayi geri getiriyor.
+- **`badi skills clear`, tanimadigi bir dizinde duruyordu.** `.claude/skills`
+  icinde `My_Skill` gibi, badi'nin bir skill'e vermeyecegi adda bir dizin varsa
+  `clear` ve `reset` hatayla bitiyordu. Artik diger skill'leri sifirliyor, yerinde
+  biraktigi dizinleri adiyla soyluyor ve 0 ile cikiyor.
+- **`badi agent create --dry-run` watcher dosyasini yaziyordu.** Artik dosyayi
+  gosteriyor ve hicbir sey yazmiyor.
+- **Kucuk duzeltmeler.** Cok uzun adli dosyalar uzerine yazilmadan once
+  yedekleniyor, `completeness-gate`'in token kontrolu uzun tekrarli metinde artik
+  yavas degil, `badi kb graph` eksikse `.claude/workspace`'i olusturuyor,
+  `badi content perf` sayi olmayan bir degeri 0 sayiyor ve `badi release check`
+  paket boyutunu yeniden okuyabiliyor.
 
 ## [1.38.1] - 2026-08-08
 

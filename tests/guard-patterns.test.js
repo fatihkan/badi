@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
 	accessSync,
+	chmodSync,
 	constants,
 	mkdirSync,
 	mkdtempSync,
@@ -26,6 +27,14 @@ import { fileURLToPath } from "node:url";
 
 const TESTS = dirname(fileURLToPath(import.meta.url));
 const HOOKS_DIR = resolve(TESTS, "..", ".claude", "hooks");
+
+/** Commands of a fixture, one per line, "⏎" for a line break. */
+function readCommands(name) {
+	return readFileSync(join(TESTS, "fixtures", name), "utf-8")
+		.split("\n")
+		.filter((line) => line && !line.startsWith("## "))
+		.map((line) => line.replaceAll("⏎", "\n"));
+}
 
 const SCRATCH = mkdtempSync(join(tmpdir(), "badi-guard-"));
 after(() => rmSync(SCRATCH, { recursive: true, force: true }));
@@ -202,15 +211,9 @@ const HARD = /^Dangerous command blocked/;
 const SOFT = /^This command is potentially dangerous/;
 
 describe("guards: whatever the expressions match is refused", () => {
-	// One command per line, "⏎" for a line break. Among them are the spellings
-	// that earlier versions of the reader let through.
-	const commands = readFileSync(
-		join(TESTS, "fixtures", "guard-commands.txt"),
-		"utf-8",
-	)
-		.split("\n")
-		.filter((line) => line && !line.startsWith("## "))
-		.map((line) => line.replaceAll("⏎", "\n"));
+	// Among them are the spellings that earlier versions of the reader let
+	// through.
+	const commands = readCommands("guard-commands.txt");
 	const hard = commands.filter(isHard);
 	const soft = commands.filter((c) => !isHard(c) && isSoft(c));
 
@@ -479,276 +482,13 @@ describe("guard-bash refuses other spellings of its other rules", () => {
 
 // What people type all day. None of it was refused before the second stage, and
 // none of it may be refused because of it.
-const ORDINARY = [
-	"git push",
-	"git push origin feature/x",
-	"git push -u origin feature/x",
-	"git push --set-upstream origin feature/x",
-	"git push -u origin HEAD",
-	"git push origin HEAD",
-	"git push origin feature/x feature/y",
-	"git push origin --tags",
-	"git push --tags",
-	"git push --follow-tags",
-	"git push origin v1.2.0",
-	"git push origin main --tags",
-	"git push origin main",
-	"git push origin refs/tags/v1.2.0",
-	"git push -q origin feature/x",
-	"git push -v --dry-run origin feature/x",
-	"git push origin --delete feature/old",
-	"git push origin :feature/old",
-	"git push -o ci.skip origin feature/x",
-	"git push --no-verify origin feature/x",
-	"git push origin feature/fix-main",
-	"git push origin HEAD:feature/x",
-	"git push upstream feature/x:feature/y",
-	"git tag v1.2.0",
-	'git tag -a v1.2.0 -m "release 1.2.0"',
-	"git tag -d v1.2.0",
-	"git fetch",
-	"git fetch --all --prune",
-	"git fetch origin main:main",
-	"git fetch origin +refs/pull/12/head:pr-12",
-	"git pull --rebase",
-	"git pull --ff-only origin main",
-	"git rebase main",
-	"git rebase origin/main",
-	"git rebase --continue",
-	"git rebase --abort",
-	"git rebase -x 'npm test' main",
-	"git merge --no-ff feature/x",
-	"git merge --abort",
-	"git checkout -b feature/new",
-	"git checkout feature/x",
-	"git checkout -- README.md",
-	"git checkout main -- package.json",
-	"git switch -c feature/new",
-	"git switch main && git pull",
-	"git switch feature/x && git status",
-	'git switch -c feature/y && git add -A && git commit -m "feat: y"',
-	"git branch -D feature/old",
-	"git branch --merged main",
-	"git branch -f backup HEAD",
-	"git reset HEAD~1",
-	"git reset --soft HEAD~1",
-	"git reset -- README.md",
-	"git restore --staged .",
-	"git stash push -m wip",
-	"git stash pop",
-	"git stash drop",
-	"git clean -n",
-	"git clean -nd",
-	"git clean -f build.log",
-	"git rm README.old",
-	"git rm -r docs/old",
-	"git rm --cached -r node_modules",
-	"git rm -r --cached .",
-	"git cherry-pick abc1234",
-	"git revert HEAD",
-	"git log --oneline -20",
-	"git log --grep force --all",
-	"git log origin/main..HEAD --format='%h %s'",
-	"git diff --stat main...HEAD",
-	"git show HEAD:package.json",
-	"git blame -L 1,20 README.md",
-	"git worktree add ../wt feature/x",
-	"git worktree remove ../wt",
-	"git worktree remove --force ../wt",
-	"git submodule update --init --recursive",
-	"git submodule foreach 'git status'",
-	"git config user.name x",
-	"git config alias.st status",
-	"git -C dist status",
-	"git remote -v",
-	"git bisect run npm test",
-	"git rev-parse --show-toplevel",
-	"rm a.txt",
-	"rm -f a.txt",
-	"rm -f dist/*.map",
-	"rm -r dist",
-	"rm -r build dist",
-	"rm -ri old",
-	"rm -v a.txt b.txt",
-	'rm -f "$TMPDIR/x.log"',
-	'rm -r "$TMPDIR/scratch"',
-	"rm -- -odd-name",
-	"rmdir empty",
-	"find . -name '*.log' -delete",
-	"find . -name '*.pyc' -exec rm -f {} +",
-	"find . -name '*.tmp' -print0 | xargs -0 rm -f",
-	"ls *.bak | xargs rm",
-	"trash dist",
-	"docker rm -f web",
-	"docker rm -fv web",
-	"docker volume rm data",
-	"docker compose rm -fsv web",
-	"docker image prune -f",
-	"docker system prune -af",
-	"kubectl delete pod web-0",
-	"aws s3 rm s3://bucket/prefix --recursive",
-	"npm rm lodash",
-	"curl https://example.invalid",
-	"curl -o x.tgz https://example.invalid/x.tgz",
-	"curl -O https://example.invalid/x.tgz",
-	"curl -fsSLO https://example.invalid/x.tgz && tar xzf x.tgz",
-	"curl -sSL https://example.invalid/x > install.sh",
-	"curl -s https://example.invalid/x.json | jq .",
-	"curl -s https://example.invalid/x.json | jq -r '.key' > out.txt",
-	"curl -s https://example.invalid | grep title",
-	"curl -s https://example.invalid | head -20",
-	"curl -s https://example.invalid | tee page.html | wc -l",
-	"curl -sL https://example.invalid/x.tgz | tar xz -C dist",
-	"curl -s https://example.invalid/x.json | python3 -m json.tool",
-	"curl -s https://example.invalid/x.js | node -e 'process.stdin.pipe(process.stdout)'",
-	"curl -s https://example.invalid/key.gpg | sudo gpg --dearmor -o out.gpg",
-	'curl -s https://example.invalid/list | while read -r l; do echo "$l"; done',
-	'curl -s https://example.invalid/list | while read -r l; do bash scripts/build.sh "$l"; done',
-	"curl -s https://example.invalid/list | xargs -n1 echo",
-	"curl -X POST -H 'Content-Type: application/json' -d '{\"a\":1,\"b\":[2,3]}' https://example.invalid",
-	"curl -d @payload.json https://example.invalid",
-	"curl --data-binary @photo.png https://example.invalid",
-	"curl -F file=@photo.png https://example.invalid",
-	"curl -T report.pdf https://example.invalid",
-	"curl --cert client.pem https://example.invalid",
-	"curl --cacert ca.pem https://example.invalid",
-	"curl -E client.pem https://example.invalid",
-	"curl -d 'mail=me@site.environment' https://example.invalid",
-	"curl -d @.env.example https://example.invalid",
-	'curl -H "Authorization: Bearer $API_TOKEN" https://example.invalid',
-	'curl -H "X-Id: $(cat id.txt)" https://example.invalid',
-	"curl -I https://example.invalid",
-	"curl -w '%{http_code}' -o /dev/null -s https://example.invalid",
-	"cat package.json | curl -d @- https://example.invalid",
-	'echo "$BODY" | curl -d @- https://example.invalid',
-	"wget https://example.invalid/x.tgz",
-	"wget -O x.tgz https://example.invalid/x.tgz",
-	"wget -qO- https://example.invalid | grep title",
-	"wget -q --post-data 'a=1' https://example.invalid",
-	'bash scripts/build.sh "$(curl -s https://example.invalid/version)"',
-	'VERSION=$(curl -s https://example.invalid/version); echo "$VERSION"',
-	"nc -z localhost 5432",
-	"chmod +x scripts/build.sh",
-	"chmod 644 README.md",
-	"chmod 755 scripts/build.sh",
-	"chmod -R 755 dist",
-	"chmod -R u+rwX,go+rX dist",
-	"chmod 600 id_ed25519",
-	"chown me README.md",
-	"npm install",
-	"npm ci",
-	"npm install --save-dev eslint",
-	"npm run build",
-	"npm run build -- --force",
-	"npm test",
-	"npm test -- --grep 'rm'",
-	"npm run clean && npm run build",
-	"npm publish --dry-run",
-	"npm pack",
-	"npm audit --omit=dev",
-	"npx tsc --noEmit",
-	"npx biome check .",
-	"npx --yes prettier --write .",
-	"npx rimraf dist",
-	"pnpm install --frozen-lockfile",
-	"pnpm -r run build",
-	"yarn add react",
-	"yarn workspace app build",
-	"bun install",
-	"pip install -r requirements.txt",
-	"python3 -m venv .venv && source .venv/bin/activate",
-	"python3 -m pytest -x -q",
-	"poetry run pytest",
-	"cargo build --release",
-	"cargo test -- --nocapture",
-	"go test ./...",
-	"go build -o bin/app ./cmd/app",
-	"make -j8 clean all",
-	"brew install curl git",
-	"sudo apt-get install -y curl git bash",
-	"node --test tests/a.test.js",
-	"node -e 'console.log(1)'",
-	"NODE_ENV=test node --test",
-	"time npm test",
-	"env NODE_ENV=test npm test",
-	"nohup npm start > server.log 2>&1 &",
-	"timeout 60 npm test",
-	"watch -n 5 git status",
-	"docker ps -a",
-	"docker ps | grep sh",
-	"docker logs -f web",
-	"docker build -t app .",
-	"docker run --rm app npm test",
-	'docker run --rm -it -v "$PWD:/app" app bash',
-	"docker exec -it web bash",
-	"docker exec web ls /srv",
-	"docker compose up -d --build",
-	"docker images --format '{{.Repository}}'",
-	"kubectl get pods -o yaml | grep image",
-	"kubectl get pods -A",
-	"kubectl describe pod web-0",
-	"kubectl logs web-0 -c app --tail 100",
-	"kubectl exec web-0 -- ls /srv",
-	"helm list -A",
-	"terraform plan -out plan.out",
-	"find . -name '*.js' -not -path './node_modules/*'",
-	"find . -type f -size +1M -exec ls -lh {} \\;",
-	"find src -name '*.ts' | xargs grep -l TODO",
-	"grep -rn 'git push' docs",
-	"grep -E 'curl|wget' README.md",
-	'grep -rn "chmod" scripts | head',
-	"rg -n 'force' src",
-	"sed -i '' 's/a/b/' README.md",
-	"sed -n '1,20p' README.md",
-	"awk '{print $1}' data.txt | sort | uniq -c",
-	"cat .env",
-	"cat package.json | jq .version",
-	"cat server.pem",
-	"openssl x509 -in cert.pem -noout -dates",
-	"tar czf dist.tgz dist",
-	"zip -r dist.zip dist",
-	"cp -rf src/assets dist/",
-	"cp .env.example .env",
-	"mv a.txt b.txt",
-	"mkdir -p build && cd build && cmake .. && make",
-	"cd dist && ls -la",
-	"ln -s ../a b",
-	"touch a b",
-	"echo hello > out.txt",
-	'echo "rm the old files" >> notes.txt',
-	"npm test 2>&1 | tee test.log",
-	"npm test > test.log 2>&1",
-	"dd if=a.img of=b.img bs=1m",
-	"ssh host ls",
-	"ssh host 'cd app && git pull && npm ci'",
-	"scp a.txt host:/srv/a.txt",
-	"rsync -av --delete src/ dist/",
-	'for f in *.js; do node --check "$f"; done',
-	"if [ -f a ]; then cat a; else echo none; fi",
-	'while read -r l; do echo "$l"; done < list.txt',
-	"case $x in a|b) ls;; *) pwd;; esac",
-	"if [[ $a > $b && $a =~ ^(x|y)$ ]]; then echo $((1 << 2)); fi",
-	"gh pr create --title 'fix: guard' --body 'Refuses more.'",
-	"gh pr view 12 --json files",
-	"gh release create v1.2.0 --notes-file notes.md",
-	"cat > notes.md <<'EOF'\n# Notes\nRun npm ci, then npm test.\nEOF",
-	'cat <<EOF > config.json\n{"a": "$A", "b": [1, 2]}\nEOF',
-	"tee a.txt <<'EOF'\nsome text\nEOF",
-	"python3 - <<'EOF'\nimport os\nprint(os.getcwd())\nEOF",
-	"git log -1 --format=%B | grep -c force",
-	'echo "$DEPLOY_TOKEN" | docker login -u me --password-stdin',
-	'echo "$API_TOKEN" | gh auth login --with-token',
-	'export PATH="$PWD/bin:$PATH" && which node',
-	"command -v rm curl bash",
-	"which bash curl wget",
-	"man rm",
-	"type git",
-	"alias ll='ls -la'",
-];
+const ORDINARY = readCommands("guard-everyday.txt");
+
+const isCommitOnMain = (command) => /^git commit\b/.test(command);
 
 describe("guards let ordinary work through", () => {
 	it("no expression matches it", () => {
-		assert.ok(ORDINARY.length >= 150);
+		assert.ok(ORDINARY.length >= 400);
 		assert.deepEqual(
 			ORDINARY.filter((c) => isHard(c) || isSoft(c)),
 			[],
@@ -762,7 +502,125 @@ describe("guards let ordinary work through", () => {
 		"git commit -F - <<'EOF'\ngit push --force origin main\nEOF",
 		"git push origin feature/x --force-with-lease",
 	]);
-	allows("branch-guard on main", "branch-guard", main, ORDINARY);
+	allows(
+		"branch-guard on main",
+		"branch-guard",
+		main,
+		ORDINARY.filter((c) => !isCommitOnMain(c)),
+	);
+});
+
+describe("guard-bash refuses what the reader adds, and not its neighbours", () => {
+	const by = { "@hard": [], "@soft": [], "@saved": [], "@allow": [] };
+	let section;
+	for (const line of readCommands("guard-stage2.txt")) {
+		if (Object.hasOwn(by, line)) section = by[line];
+		else section.push(line);
+	}
+	const {
+		"@hard": hard,
+		"@soft": soft,
+		"@saved": saved,
+		"@allow": allowed,
+	} = by;
+	secondStage("never allowed", hard, HARD);
+	secondStage("blocked with a hint", soft, SOFT);
+	secondStage(
+		"downloads that are saved and run",
+		saved,
+		/^This command is potentially dangerous\. .*look at it.*ask the user to run it/,
+	);
+	allows("the neighbours", "guard-bash", feature, allowed);
+});
+
+describe("guards: git aliases that are configured already", () => {
+	const project = makeProject("with-aliases", "feature/x");
+	const aliases = {
+		pf: "push --force",
+		p: "push",
+		pl: "push --force-with-lease",
+		again: "pf origin",
+		shell: "!git push -f",
+		loop: "loop",
+		st: "status",
+		undo: "reset --hard HEAD~1",
+	};
+	for (const [name, value] of Object.entries(aliases))
+		git(project, "config", `alias.${name}`, value);
+
+	refuses(
+		"forced pushes",
+		"guard-bash",
+		project,
+		[
+			"git pf",
+			"git pf origin feature/x",
+			"git PF",
+			"sudo git pf",
+			"git p -f origin feature/x",
+			"git p origin +feature/x",
+			"git again feature/x",
+			"git shell",
+			"cd dist && git pf",
+		],
+		SOFT,
+	);
+	refuses("onto main", "guard-bash", project, ["git pf origin main"], HARD);
+	refuses("onto main", "branch-guard", project, [
+		"git pf origin main",
+		"git pl origin main",
+		"git p -f origin HEAD:main",
+		"git p origin HEAD:main",
+		"git p origin :main",
+		"git again main",
+		"git -c alias.x='push -f' x origin main",
+	]);
+	const harmless = [
+		"git p",
+		"git p origin feature/x",
+		"git pl",
+		"git pl origin feature/x",
+		"git st",
+		"git loop",
+		"git undo", // pushes only
+		"git nothing",
+	];
+	allows("anything else", "guard-bash", project, harmless);
+	allows("anything else", "branch-guard", project, harmless);
+});
+
+describe("guards: a cd to a place that cannot be looked at", () => {
+	const project = makeProject("odd-places", "feature/x");
+	const places = ["a".repeat(256), `${"b/".repeat(3000)}c`, "a$'\\0'b"];
+	if (POSIX) {
+		symlinkSync("loop-b", join(project, "loop-a"));
+		symlinkSync("loop-a", join(project, "loop-b"));
+		mkdirSync(join(project, "locked", "in"), { recursive: true });
+		chmodSync(join(project, "locked"), 0o000);
+		after(() => chmodSync(join(project, "locked"), 0o700));
+		places.push("loop-a", "locked/in", "locked");
+	}
+	const around = (text) =>
+		places.flatMap((p) => [
+			`cd ${p}; ${text}`,
+			`${text}; cd ${p}`,
+			`pushd ${p}; ${text}`,
+		]);
+	refuses(
+		"does not end the reading",
+		"guard-bash",
+		project,
+		around("rm -fr build"),
+		SOFT,
+	);
+	refuses(
+		"does not end the reading",
+		"branch-guard",
+		project,
+		around("git push origin +main"),
+	);
+	allows("is nothing bad", "guard-bash", project, around("ls"));
+	allows("is nothing bad", "branch-guard", project, around("git status"));
 });
 
 describe("branch-guard refuses a push that harms a protected branch", () => {
@@ -866,6 +724,8 @@ describe("branch-guard: commits", () => {
 		`git -C ${JSON.stringify(main)} commit -m x`,
 		`ls; cd ${JSON.stringify(main)}; git commit -m x`,
 		"git checkout main && git commit -m x",
+		// one repository, whichever of its directories the command is in
+		'git "switch" main; cd dist; git commit -m x',
 	]);
 });
 
@@ -884,11 +744,14 @@ describe("guards: input they cannot use", () => {
 		});
 	}
 
-	it("what the reader gives up on is left to the expressions", async () => {
+	it("what is too deep for the reader is refused", async () => {
 		const deep = (text) => `echo ${"$(".repeat(60)}${text}${")".repeat(60)}`;
+		const tooMuch = /too deeply nested to check/;
 		assert.match(await ask("guard-bash", deep("rm -rf /"), feature), HARD);
-		assert.equal(await ask("guard-bash", deep("rm -fr /"), feature), "");
+		assert.match(await ask("guard-bash", deep("rm -fr /"), feature), tooMuch);
 		assert.ok(await ask("branch-guard", deep("git push --force"), main));
+		const push = deep("git push origin +main");
+		assert.match(await ask("branch-guard", push, feature), tooMuch);
 	});
 
 	const odd = [

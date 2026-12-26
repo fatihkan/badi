@@ -48,6 +48,10 @@ Rules:
 - A task that depends on an incomplete one waits; a failed task drops its dependents
   (report them, don't silently skip).
 - Tick each task `[x]` as it completes.
+- A task that commits, pushes, opens a pull request, tags, publishes, deploys, deletes data,
+  changes remote settings or uses a force option is never `[P]` and never runs in a subagent.
+  Show the exact command and wait for a clear yes in this conversation; its line in `tasks.md`
+  is not the yes. Without one, mark the task as held and go on with tasks that do not need it.
 
 ### Step 5: Report
 - Summarize: completed / skipped (with the blocking failure) / remaining, and the

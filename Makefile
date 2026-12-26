@@ -10,8 +10,8 @@ help: ## Show this help message
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
 	@echo ""
 
-install: ## Install dependencies
-	npm install
+install: ## Install the locked dependencies
+	npm ci
 
 test: ## Run the tests
 	npm test
@@ -34,8 +34,8 @@ format-check: ## Check formatting
 check: ## Full validation (lint + format + markdown)
 	npm run check
 
-clean: ## Remove node_modules and lock files
-	rm -rf node_modules package-lock.json bun.lock
+clean: ## Remove node_modules
+	rm -rf node_modules bun.lock
 
 pack: ## Preview the npm package contents
 	npm pack --dry-run

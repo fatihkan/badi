@@ -1,13 +1,18 @@
 // commands CLI unit tests — paths, migrate, applyProfile, route.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	applyProfile,
-	listMarkdownFiles,
 	migrateToVault,
 	paths,
 	readProfileState,
@@ -30,6 +35,11 @@ beforeEach(() => {
 afterEach(() => {
 	rmSync(tmp, { recursive: true, force: true });
 });
+
+const listMarkdownFiles = (dir) =>
+	readdirSync(dir)
+		.filter((f) => f.endsWith(".md"))
+		.map((f) => f.slice(0, -3));
 
 function seedCommands(dir, names) {
 	for (const n of names) {
@@ -55,7 +65,7 @@ describe("commands.migrateToVault", () => {
 		const vault = join(tmp, ".claude", "commands-vault");
 		seedCommands(active, ["start", "review", "content-generate"]);
 
-		const r = migrateToVault(active, vault);
+		const r = migrateToVault(tmp);
 		assert.equal(r.migrated, 3);
 		assert.equal(r.skipped, 0);
 		assert.deepEqual(listMarkdownFiles(vault).sort(), [
@@ -67,13 +77,12 @@ describe("commands.migrateToVault", () => {
 
 	it("second migrate skips (vault canonical)", () => {
 		const active = join(tmp, ".claude", "commands");
-		const vault = join(tmp, ".claude", "commands-vault");
 		seedCommands(active, ["start"]);
-		migrateToVault(active, vault);
+		migrateToVault(tmp);
 
 		// Add a new command, migrate again
 		seedCommands(active, ["sync"]);
-		const r = migrateToVault(active, vault);
+		const r = migrateToVault(tmp);
 		assert.equal(r.migrated, 1);
 		assert.equal(r.skipped, 1);
 	});
@@ -82,11 +91,10 @@ describe("commands.migrateToVault", () => {
 describe("commands.applyProfile", () => {
 	it("'content' profile removes dev commands", () => {
 		const active = join(tmp, ".claude", "commands");
-		const vault = join(tmp, ".claude", "commands-vault");
 		seedCommands(active, ["start", "review", "content-generate", "refactor"]);
-		migrateToVault(active, vault);
+		migrateToVault(tmp);
 
-		const r = applyProfile(vault, active, "content");
+		const r = applyProfile(tmp, "content");
 		// start core, content-generate content -> kept
 		// review dev, refactor dev -> removed
 		assert.deepEqual(r.removed, ["refactor", "review"]);
@@ -96,27 +104,25 @@ describe("commands.applyProfile", () => {
 
 	it("'all' profile brings in the whole vault", () => {
 		const active = join(tmp, ".claude", "commands");
-		const vault = join(tmp, ".claude", "commands-vault");
 		seedCommands(active, ["start", "review", "content-generate"]);
-		migrateToVault(active, vault);
+		migrateToVault(tmp);
 
 		// apply the content profile first (so it gets removed)
-		applyProfile(vault, active, "content");
+		applyProfile(tmp, "content");
 		assert.ok(!listMarkdownFiles(active).includes("review"));
 
 		// bring everything back with all
-		const r = applyProfile(vault, active, "all");
+		const r = applyProfile(tmp, "all");
 		assert.ok(r.added.includes("review"));
 		assert.equal(listMarkdownFiles(active).length, 3);
 	});
 
 	it("does not touch unknown user commands", () => {
 		const active = join(tmp, ".claude", "commands");
-		const vault = join(tmp, ".claude", "commands-vault");
 		seedCommands(active, ["start", "my-custom-cmd"]);
-		migrateToVault(active, vault);
+		migrateToVault(tmp);
 
-		applyProfile(vault, active, "dev");
+		applyProfile(tmp, "dev");
 		// my-custom-cmd is not in the profile map -> kept
 		assert.ok(listMarkdownFiles(active).includes("my-custom-cmd"));
 	});
@@ -124,15 +130,13 @@ describe("commands.applyProfile", () => {
 
 describe("commands.readProfileState / writeProfileState", () => {
 	it("returns default 'all' when absent", () => {
-		const statePath = join(tmp, ".claude", "commands.profile.json");
-		const s = readProfileState(statePath);
+		const s = readProfileState(tmp);
 		assert.equal(s.profile, "all");
 	});
 
 	it("reads back what it wrote", () => {
-		const statePath = join(tmp, ".claude", "commands.profile.json");
-		writeProfileState(statePath, "dev");
-		const s = readProfileState(statePath);
+		writeProfileState(tmp, "dev");
+		const s = readProfileState(tmp);
 		assert.equal(s.profile, "dev");
 		assert.ok(s.updatedAt);
 	});

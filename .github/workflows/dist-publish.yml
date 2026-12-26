@@ -55,6 +55,9 @@ jobs:
     steps:
       - name: Checkout source repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # No later step uses the job token: the mirror steps bring their own.
+          persist-credentials: false
 
       - name: Resolve target version
         id: ver

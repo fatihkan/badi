@@ -3,12 +3,15 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
+	mkdtempSync,
+	readFileSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, afterEach, beforeEach, describe, it } from "node:test";
 import {
 	applyIgnore,
 	computeExitCode,
@@ -21,7 +24,10 @@ import {
 import { PATTERNS } from "../lib/data/secret-patterns.js";
 
 const BIN = join(import.meta.dirname, "..", "bin", "badi.js");
-const TMP = join(import.meta.dirname, ".test-tmp-secrets");
+// Outside the repository: another test scans the repository itself.
+const SANDBOX = mkdtempSync(join(tmpdir(), "badi-secrets-"));
+const TMP = join(SANDBOX, "project");
+after(() => rmSync(SANDBOX, { recursive: true, force: true }));
 
 // spawnSync returns the exit code without throwing — required to verify
 // the K1 fix (JSON mode must return non-zero on critical findings).
@@ -80,10 +86,11 @@ describe("secret-scan: pure helpers", () => {
 	it("maskSecret stars out short values", () => {
 		assert.equal(maskSecret("abc"), "***");
 		assert.equal(maskSecret("12345678"), "********");
+		assert.equal(maskSecret("123456789abcdef"), "*".repeat(15));
 	});
 
-	it("maskSecret partially hides long values", () => {
-		assert.equal(maskSecret("1234567890abcdef"), "1234...cdef");
+	it("maskSecret shows only the start of long values", () => {
+		assert.equal(maskSecret("1234567890abcdef"), "1234...");
 	});
 
 	it("scanContent only fires with the context filter when it matches", () => {
@@ -452,5 +459,154 @@ describe("secret-scan: --git history", () => {
 		assert.equal(parsed.scanned.commits, 2);
 		assert.equal(parsed.scanned.truncated, true);
 		assert.equal(parsed.scanned.totalCommits, 4);
+	});
+});
+
+describe("secret-scan: scope", () => {
+	beforeEach(cleanTmp);
+	const leak = (rel) => {
+		const file = join(TMP, rel);
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, `{"value": "${SAMPLES["aws-access-key"]}"}\n`);
+	};
+	const scan = () => {
+		const r = runRaw(TMP, "--format", "json");
+		const parsed = JSON.parse(r.stdout);
+		return {
+			status: r.status,
+			files: parsed.findings.map((f) => f.file.split("\\").join("/")).sort(),
+			skipped: parsed.scanned.skipped,
+		};
+	};
+
+	for (const rel of [
+		".mcp.json",
+		".npmrc",
+		".netrc",
+		".git-credentials",
+		".claude/settings.json",
+		".claude/settings.local.json",
+		".claude/agents/mine.md",
+		".claude/commands/mine.md",
+		".claude/skills/mine/SKILL.md",
+		"packages/app/.claude/settings.json",
+	]) {
+		it(`reports a key in ${rel}`, () => {
+			leak(rel);
+			const r = scan();
+			assert.equal(r.status, 1);
+			assert.deepEqual(r.files, [rel]);
+		});
+	}
+
+	it("says what it skipped, in text and JSON", () => {
+		const dirs = ["logs", "backups", "skills-vault", "commands-vault"];
+		for (const dir of dirs) leak(`.claude/${dir}/x.md`);
+		leak("node_modules/x/index.js");
+		writeFileSync(join(TMP, "photo.png"), "");
+		const r = scan();
+		assert.equal(r.status, 0);
+		assert.deepEqual(r.files, []);
+		assert.equal(r.skipped.directories.length, 5);
+		assert.equal(r.skipped.otherTypes, 1);
+		const lines = runRaw(TMP).stdout.split("\n");
+		const notes = lines.filter((line) => line.startsWith("Not scanned:"));
+		assert.equal(notes.length, 1);
+		for (const dir of dirs) assert.ok(notes[0].includes(dir), dir);
+		assert.match(notes[0], /node_modules/);
+	});
+
+	// Files badi ships, as a project has them after init and skills add.
+	const SHIPPED = [
+		["commands", "env-check.md"],
+		["skills", "security-check/sc-secrets/SKILL.md"],
+		["skills", "security-check/sc-lang-typescript/SKILL.md"],
+	];
+	const shippedText = (kind, rel) =>
+		readFileSync(
+			join(import.meta.dirname, "..", ".claude", `${kind}-vault`, rel),
+			"utf-8",
+		);
+	const install = (kind, rel, text) => {
+		const file = join(TMP, ".claude", kind, rel);
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, text);
+		return `.claude/${kind}/${rel}`;
+	};
+
+	it("the examples in shipped commands and skills stay quiet", () => {
+		for (const [kind, rel] of SHIPPED) {
+			const text = shippedText(kind, rel);
+			// The scan does look at them: under another name they are reported.
+			assert.ok(scanContent(text, rel, PATTERNS).length > 0, rel);
+			for (const copy of [
+				text,
+				// an older version: other text around the examples
+				`# Older title\n\nA paragraph that is gone now.\n${text.slice(text.indexOf("\n"))}`,
+				text.replace(/\r?\n/g, "\r\n"),
+			]) {
+				install(kind, rel, copy);
+				const r = scan();
+				assert.deepEqual(r.files, [], rel);
+				assert.equal(r.status, 0);
+			}
+		}
+		assert.match(runRaw(TMP).stdout, /example values left out/);
+	});
+
+	it("a key added to a shipped command or skill is reported", () => {
+		for (const [kind, rel] of SHIPPED) {
+			cleanTmp();
+			const text = shippedText(kind, rel);
+			const path = install(
+				kind,
+				rel,
+				`${text}\nkey: ${SAMPLES["aws-access-key"]}\n`,
+			);
+			const r = scan();
+			assert.deepEqual(r.files, [path]);
+			assert.equal(r.status, 1);
+		}
+	});
+
+	it("a private key is reported although an example starts the same way", () => {
+		const [kind, rel] = SHIPPED[1];
+		const text = shippedText(kind, rel);
+		assert.ok(text.includes(SAMPLES["private-key"]));
+		const added = `${SAMPLES["private-key"]}\n${"A".repeat(64)}\n`;
+		for (const [copy, line] of [
+			[added + text, 1],
+			[`${text}\n${added}`, text.split("\n").length + 1],
+		]) {
+			install(kind, rel, copy);
+			const { findings } = JSON.parse(runRaw(TMP, "--format", "json").stdout);
+			assert.deepEqual(
+				findings.map((f) => [f.patternId, f.line]),
+				[["private-key", line]],
+			);
+		}
+	});
+
+	it("a shipped example in another file is reported", () => {
+		install("commands", "mine.md", shippedText("commands", "env-check.md"));
+		assert.equal(scan().status, 1);
+	});
+
+	it("a logs directory outside .claude is scanned", () => {
+		leak("logs/x.md");
+		assert.deepEqual(scan().files, ["logs/x.md"]);
+	});
+
+	it("says when the file limit cut the scan short", () => {
+		for (const name of ["a.js", "b.js"]) writeFileSync(join(TMP, name), "");
+		assert.match(runRaw(TMP, "--max-files", "1").stdout, /--max-files limit/);
+		assert.doesNotMatch(runRaw(TMP, "--max-files", "2").stdout, /Not scanned/);
+	});
+
+	it("--help names the scope", () => {
+		const out = runRaw(TMP, "--help").stdout;
+		const scope = out.slice(out.indexOf("Scope:"));
+		for (const name of [".mcp.json", ".npmrc", "settings", "logs", "backups"])
+			assert.ok(scope.includes(name), name);
 	});
 });

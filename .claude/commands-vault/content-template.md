@@ -54,6 +54,9 @@ The built-in template and the custom template are merged (by H2 heading matching
 
 ### Step 5: Delete a Template
 
+The CLI deletes the file without asking. Show the file name and wait for a clear yes in this
+conversation, unless the user has asked for exactly this template to be deleted.
+
 ```bash
 badi content template delete saas-launch
 ```

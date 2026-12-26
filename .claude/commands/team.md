@@ -67,8 +67,8 @@ The main thread delegates to **qa-lead** (the `/qa` lens). Require an evidence-b
 - **Record** (every verdict): add the verdict and the blocking issues to the task board (`TaskBoard.md`) — the same destination `/qa` Step 5 uses. A BLOCKED exit records the failing criteria there as open items.
 
 ### Step 5: Ship Gate — AskUserQuestion
-Runs only on SHIP / SHIP WITH RISK. Ask the user via **AskUserQuestion**: "Ship now?" with the options **yes** / **hold**. Authorization is never inferred from the goal text or from the QA verdict.
-- **yes** → the user authorizes branch, commit, push, and PR for this run.
+Runs only on SHIP / SHIP WITH RISK. Ask the user via **AskUserQuestion**: "Ship now?" with the options **yes** / **hold**. Authorization means that the user said yes in this conversation; it is never inferred from the goal text or from the QA verdict.
+- **yes** → the user authorizes branch, commit, push, and PR for this run, and nothing else. Merging, tagging, creating a release, publishing, deploying and any force option each need their own yes.
 - **hold** (or the question cannot be asked, e.g., a non-interactive run) → nothing is committed, pushed, or opened; the release ends in the state **held for authorization**.
 
 ### Step 6: Release — release-manager

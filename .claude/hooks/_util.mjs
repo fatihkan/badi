@@ -11,6 +11,7 @@
 import { execFileSync, execSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
+	accessSync,
 	closeSync,
 	existsSync,
 	constants as fsConstants,
@@ -71,21 +72,102 @@ export function isoTimestamp() {
 // calls (review finding #3).
 let _projectRootCache = null;
 
+// A hook must not wait for a git that hangs (a dead network disk, a lock). Node
+// waits for a child to end after the signal of a timeout, so it has to be one
+// that the child cannot ignore. The hooks only ask git questions.
+const GIT_MS = 1500;
+const BRANCH_MS = 5000; // for the branch, on which a refusal depends
+
+/** Variables that tell git to look somewhere else than in its directory. */
+const GIT_PLACES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"];
+
 /**
- * Detect the project root. git rev-parse --show-toplevel; falls back to cwd.
- * Memoized.
+ * Runs git in `dir`. `text` is what it prints, "" when it fails. `silent` says
+ * that it gave no answer at all: it ran out of time or was ended by a signal.
+ * That is not the same as "not a repository" or "no such branch". `failed` says
+ * that it did not end well. `env` changes the environment; undefined removes.
+ */
+function runGit(dir, args, timeout, env) {
+	try {
+		const text = execFileSync("git", args, {
+			encoding: "utf-8",
+			stdio: ["ignore", "pipe", "ignore"],
+			timeout,
+			killSignal: "SIGKILL",
+			...(dir ? { cwd: dir } : {}),
+			...(env ? { env: { ...process.env, ...env } } : {}),
+		});
+		return { text: text.trim(), silent: false, failed: false };
+	} catch (e) {
+		const silent = e?.code === "ETIMEDOUT" || Boolean(e?.signal);
+		return { text: "", silent, failed: true };
+	}
+}
+
+/**
+ * Detect the project root. git rev-parse --show-toplevel; falls back to cwd, or
+ * to what the disk says when git does not answer. Memoized.
  */
 export function projectRoot() {
 	if (_projectRootCache !== null) return _projectRootCache;
-	try {
-		_projectRootCache = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-			encoding: "utf-8",
-			stdio: ["ignore", "pipe", "ignore"],
-		}).trim();
-	} catch {
-		_projectRootCache = process.cwd();
-	}
+	const { text, silent } = runGit("", ["rev-parse", "--show-toplevel"], GIT_MS);
+	const cwd = process.cwd();
+	_projectRootCache = text || (silent && repositoryOnDisk(cwd)) || cwd;
 	return _projectRootCache;
+}
+
+/** Is `dir` what git takes for a repository (`.git`, or a bare one)? */
+function isGitDir(dir) {
+	try {
+		const head = readRegularFile(join(dir, "HEAD"), 1024)?.toString("utf-8");
+		return (
+			/^(ref:\s*refs\/|[0-9a-f]{40})/.test(head ?? "") &&
+			statSync(join(dir, "objects")).isDirectory() &&
+			statSync(join(dir, "refs")).isDirectory()
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** Is there an entry with this name? Throws when that cannot be told. */
+function hasEntry(path) {
+	try {
+		lstatSync(path);
+		return true;
+	} catch (e) {
+		if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return false;
+		throw e;
+	}
+}
+
+/**
+ * Top level of the repository `dir` is in, found without git, for projectRoot()
+ * when git is silent. It only decides where logs go. No refusal may depend on it:
+ * git sees some layouts differently (submodules, core.worktree). The nearest
+ * directory with a `.git`, or "" when there is none. Null when git may see it
+ * differently: in a file or a directory that cannot be entered, and inside
+ * something that has a HEAD but is not a repository to isGitDir() (the
+ * administrative directory of a worktree, a HEAD that is a link).
+ */
+function repositoryOnDisk(dir) {
+	if (GIT_PLACES.some((name) => process.env[name])) return null;
+	try {
+		if (!statSync(dir).isDirectory()) return null;
+		accessSync(dir, fsConstants.X_OK);
+		for (let at = realpathSync.native(dir); ; at = dirname(at)) {
+			const git = join(at, ".git");
+			if (isGitDir(git) || isGitDir(at)) return at;
+			if (hasEntry(git)) {
+				const link = readRegularFile(git, 4096)?.toString("utf-8");
+				return link?.startsWith("gitdir:") ? at : null;
+			}
+			if (hasEntry(join(at, "HEAD"))) return null;
+			if (dirname(at) === at) return "";
+		}
+	} catch {
+		return null;
+	}
 }
 
 /**
@@ -93,15 +175,12 @@ export function projectRoot() {
  * @param {string} [dir] working directory; defaults to the process cwd.
  */
 export function branchOf(dir) {
-	try {
-		return execFileSync("git", ["branch", "--show-current"], {
-			encoding: "utf-8",
-			stdio: ["ignore", "pipe", "ignore"],
-			...(dir ? { cwd: dir } : {}),
-		}).trim();
-	} catch {
-		return "";
-	}
+	return runGit(dir, ["branch", "--show-current"], BRANCH_MS).text;
+}
+
+/** What a git command prints in `dir`; "" when it fails or takes too long. */
+export function gitOutput(dir, ...args) {
+	return runGit(dir, args, GIT_MS).text;
 }
 
 /**
@@ -119,6 +198,146 @@ export function currentBranch() {
 // the same actions in spellings the expressions miss. Nothing here is ever used
 // to let a command through, so it does not have to be complete. It is a tolerant
 // reader of the POSIX/bash/zsh syntax assistants write, not a shell.
+//
+// A hook that is cancelled for taking too long does not stop the command. So the
+// first stage takes linear time, and the second has a budget: a command it
+// cannot finish reading is refused (see isTooMuch), not waved through.
+
+/** Finds `re` at or after a position, and remembers the answer. */
+function finder(re, text) {
+	const g = new RegExp(re.source, `${re.flags.replace("g", "")}g`);
+	let from = -1;
+	let hit = null;
+	return (at) => {
+		if (from >= 0 && from <= at && (!hit || hit.start >= at)) return hit;
+		g.lastIndex = at;
+		const m = g.exec(text);
+		from = at;
+		hit = m && { start: m.index, end: m.index + m[0].length };
+		return hit;
+	};
+}
+
+const LINE_BREAK = /[\n\r\u2028\u2029]/; // what `.` does not match
+
+/**
+ * The regular expression `first.*second.*…` as a scan in linear time, with the
+ * same answer: each part is looked for behind the one before, on the same line.
+ * A first part that ends in `\s` stands for `\s+`, which can end on a later
+ * line. The other parts must not match a line break, except the last one.
+ */
+export function inOrder(first, ...rest) {
+	const spaces = first.source.endsWith("\\s");
+	return {
+		test(text) {
+			const finders = rest.map((re) => finder(re, text));
+			const nextFirst = finder(first, text);
+			const nextBreak = finder(LINE_BREAK, text);
+			const nextWord = finder(/\S/, text);
+			let covered = -1;
+			for (let m = nextFirst(0); m; m = nextFirst(m.end)) {
+				// The next part can start anywhere from here to the end of the line.
+				const start = spaces ? (nextWord(m.end)?.start ?? text.length) : m.end;
+				const end = nextBreak(start)?.start ?? text.length;
+				// On a line that was looked at from further left there is nothing new.
+				if (end <= covered) continue;
+				covered = end;
+				let at = m.end;
+				const found = finders.every((find) => {
+					const hit = find(at);
+					if (!hit || hit.start > end) return false;
+					at = hit.end;
+					return true;
+				});
+				if (found) return true;
+			}
+			return false;
+		},
+	};
+}
+
+/** Stage 1 of guard-bash: never allowed. */
+export const HARD_RULES = [
+	/rm\s+-rf\s+\//i,
+	/rm\s+-rf\s+\*/i,
+	/git\s+push\s+--force\s+origin\s+(main|master)/i,
+	/git\s+reset\s+--hard\s+origin\//i,
+	/chmod\s+777/i,
+	inOrder(/curl/i, /\|\s*(bash|sh|zsh)/i),
+	inOrder(/wget/i, /\|\s*(bash|sh|zsh)/i),
+	/>\s*\/etc\//i,
+	/mkfs\./i,
+	inOrder(/dd\s+if=/i, /of=\/dev\//i),
+	inOrder(/cat\s/i, /\.(env|pem|key|secret)/i, /\|\s*(curl|nc|wget)/i),
+	inOrder(
+		/echo\s/i,
+		/\$/,
+		/password|secret|token|key/i,
+		/\|\s*(curl|nc|wget)/i,
+	),
+];
+
+/** Stage 1 of guard-bash: blocked with a hint. */
+export const SOFT_RULES = [
+	inOrder(/rm\s/i, /-[rR]/, /-[fF]/),
+	inOrder(/rm\s/i, /-[fF]/, /-[rR]/),
+	/rm\s+-rf\s+/i,
+	/git\s+push\s+--force/i,
+	/git\s+reset\s+--hard/i,
+	/git\s+clean\s+-fd/i,
+	/>\s*\/usr\//i,
+	/>\s*\/opt\//i,
+	/sudo\s+rm/i,
+	/sudo\s+chmod/i,
+	/sudo\s+chown/i,
+	inOrder(/npx\s/i, /--yes/i, /rm/i),
+];
+
+/** Stage 1 of branch-guard: --force, --force-with-lease or -f. */
+export const FORCE_PUSH_RULE = inOrder(/git\s+push/, /--force\b|\s-f\b/);
+
+// The budget of the second stage, for everything it does for one command. Work
+// is counted in characters and list entries handled, so that the answer does not
+// depend on the machine; the clock is there for what the count misses.
+const MAX_WORK = 12_000_000;
+const MAX_MS = 3000;
+const CLOCK_EVERY = 20_000;
+const GIT_COST = 250_000; // starting one git process
+const budget = { work: 0, clock: 0, until: 0 };
+
+class TooMuch extends Error {}
+
+/** Starts the clock; analyzeCommand() does it when the hook has not. */
+export function startBudget(ms = MAX_MS) {
+	budget.work = 0;
+	budget.clock = CLOCK_EVERY;
+	budget.until = Date.now() + ms;
+}
+
+function startClock() {
+	if (!budget.until) startBudget();
+}
+
+/** Counts work of the second stage; throws when there has been too much. */
+export function spend(units) {
+	budget.work += units;
+	if (budget.work > MAX_WORK) throw new TooMuch("command too long to follow");
+	if (budget.work < budget.clock) return;
+	budget.clock = budget.work + CLOCK_EVERY;
+	if (Date.now() > budget.until) throw new TooMuch("out of time");
+}
+
+/** Did the second stage give up on the size of a command, not on its form? */
+export const isTooMuch = (e) => e instanceof TooMuch || e instanceof RangeError;
+
+export const TOO_MUCH_REASON =
+	"This command is too long or too deeply nested to check. Split it into smaller commands.";
+
+/** What a guard says when it fails itself: it cannot vouch for the command. */
+export function faultReason(e) {
+	const name = /^\w{1,40}$/.test(e?.name) ? e.name : "Error";
+	return `The guard could not check this command because of an internal error (${name}). Ask the user to run it themselves if it is safe.`;
+}
 
 /**
  * Remove heredoc bodies from a command so text inside a commit-message heredoc
@@ -198,9 +417,23 @@ export function resolveTargetDir(command, baseDir) {
  * @returns {boolean}
  */
 export function isGitCommit(text) {
-	return /\bgit\s+(?:-C\s+\S+\s+|-c\s+\S+\s+|--[\w-]+(?:=\S+)?\s+)*commit\b/.test(
-		String(text || ""),
-	);
+	const src = String(text || "");
+	const option = /-C\s+\S+\s+|-c\s+\S+\s+|--[\w-]+(?:=\S+)?\s+/y;
+	const commit = /commit\b/y;
+	// Where one option ends depends on nothing before it, so every position has
+	// to be looked at once only, however many `git` lead to it.
+	const seen = new Set();
+	for (const m of src.matchAll(/\bgit\s+/g)) {
+		let at = m.index + m[0].length;
+		while (!seen.has(at)) {
+			seen.add(at);
+			commit.lastIndex = at;
+			if (commit.test(src)) return true;
+			option.lastIndex = at;
+			at += option.exec(src)?.[0].length ?? 0;
+		}
+	}
+	return false;
 }
 
 /**
@@ -264,6 +497,7 @@ const ANSI_C = { n: "\n", t: "\t", r: "\r", a: "", b: "", e: "", f: "", v: "" };
 
 class ShellReader {
 	constructor(src, depth = 0) {
+		spend(src.length + 1);
 		this.src = src;
 		this.pos = 0;
 		this.depth = depth;
@@ -276,7 +510,7 @@ class ShellReader {
 	 * Each has the separator before it (`op`) and after it (`end`).
 	 */
 	list(closer = null) {
-		if (++this.depth > MAX_DEPTH) throw new Error("command nested too deeply");
+		if (++this.depth > MAX_DEPTH) throw new TooMuch("nested too deeply");
 		this.level++;
 		const { src } = this;
 		const list = [];
@@ -745,9 +979,11 @@ class ShellReader {
 			const c = this.src[i];
 			if (c === "(") depth++;
 			else if (c === ")" && --depth === 1) {
+				spend(i - at);
 				return this.src[i + 1] === ")" ? i + 2 : -1;
 			}
 		}
+		spend(this.src.length - at);
 		return -1;
 	}
 
@@ -764,8 +1000,12 @@ class ShellReader {
 				if (end < 0) break;
 				i = end;
 			} else if (c === open) depth++;
-			else if (c === close && --depth === 0) return i + 1;
+			else if (c === close && --depth === 0) {
+				spend(i - at);
+				return i + 1;
+			}
 		}
+		spend(this.src.length - at);
 		return this.src.length;
 	}
 }
@@ -778,39 +1018,50 @@ const isAssignment = (word) =>
 	!word[0].quoted &&
 	/^[A-Za-z_]\w*\+?=/.test(word[0].text);
 
-/** Bash brace expansion on a pattern; `{1..3}` and quoted braces stay. */
-function expandBraces(pattern, budget = { left: 64 }) {
+/** Does an assignment set one of GIT_PLACES? */
+const setsGitPlace = (word) =>
+	GIT_PLACES.includes(/^\w+/.exec(word[0].text)?.[0]);
+
+/** Built-ins after which `NAME=value` in front of them may still hold. */
+const KEEPS_SETTINGS = /^(:|\.|source|eval|export|readonly|set|unset|trap)$/;
+
+/**
+ * The first `{…}` in a pattern that has a comma of its own: where it starts and
+ * ends, and its commas. One pass, whatever is left open. Null when there is none.
+ */
+function firstBrace(pattern) {
+	const open = [];
+	let first = null;
 	for (let i = 0; i < pattern.length; i++) {
-		if (pattern[i] === "\\") {
-			i++;
-			continue;
-		}
-		if (pattern[i] !== "{") continue;
-		const items = [];
-		let depth = 0;
-		let from = i + 1;
-		for (let j = i; j < pattern.length; j++) {
-			const c = pattern[j];
-			if (c === "\\") j++;
-			else if (c === "{") depth++;
-			else if (c === "," && depth === 1) {
-				items.push(pattern.slice(from, j));
-				from = j + 1;
-			} else if (c === "}" && --depth === 0) {
-				if (!items.length) break;
-				items.push(pattern.slice(from, j));
-				return items.flatMap((item) =>
-					--budget.left < 0
-						? [UNKNOWN]
-						: expandBraces(
-								pattern.slice(0, i) + item + pattern.slice(j + 1),
-								budget,
-							),
-				);
-			}
+		const c = pattern[i];
+		if (c === "\\") i++;
+		else if (c === "{") open.push({ start: i, commas: [] });
+		else if (c === ",") open.at(-1)?.commas.push(i);
+		else if (c === "}" && open.length) {
+			const brace = open.pop();
+			if (brace.commas.length && (!first || brace.start < first.start))
+				first = { ...brace, end: i };
+			if (first && !open.length) return first;
 		}
 	}
-	return [pattern];
+	return first;
+}
+
+/** Bash brace expansion on a pattern; `{1..3}` and quoted braces stay. */
+function expandBraces(pattern, left = { count: 64 }) {
+	if (!pattern.includes("{")) return [pattern];
+	spend(pattern.length);
+	const brace = firstBrace(pattern);
+	if (!brace) return [pattern];
+	const { start, end, commas } = brace;
+	return [start, ...commas].flatMap((at, i) => {
+		if (--left.count < 0) return [UNKNOWN];
+		const item = pattern.slice(at + 1, commas[i] ?? end);
+		return expandBraces(
+			pattern.slice(0, start) + item + pattern.slice(end + 1),
+			left,
+		);
+	});
 }
 
 /** Command words that run the command named in their own arguments. */
@@ -856,6 +1107,8 @@ const RUNNERS = new Set([
 	...["tmux", "screen", "parallel", "entr", "nodemon", "concurrently"],
 	...["hyperfine", "npx", "npm", "pnpm", "yarn", "bunx"],
 ]);
+/** Runners that start the program once per line they read, or name they find. */
+const LINE_FEEDERS = new Set(["parallel", "fd", "fdfind"]);
 /** Programs for which the name of another program is only text. */
 const NAMES_ONLY = new Set([
 	...["", "echo", "printf", "yes", "grep", "egrep", "fgrep", "rg", "ag", "ack"],
@@ -935,6 +1188,8 @@ function optionValue(texts, re) {
 	return i < 0 ? undefined : re.exec(texts[i])[1] || (texts[i + 1] ?? "");
 }
 
+const totalLength = (list) => list.reduce((sum, s) => sum + s.length, 0);
+
 /** The replacement string of an xargs command, if it uses one. */
 function xargsPlaceholder(texts) {
 	const optional = /^(?:-\w*i(.*)|--replace(?:=(.*))?)$/;
@@ -943,7 +1198,10 @@ function xargsPlaceholder(texts) {
 	return optionValue(texts, /^-[0oprtx]*[IJ](.*)$/);
 }
 
-const union = (a, b) => [...new Set([...a, ...b])];
+function union(a, b) {
+	spend(a.length + b.length);
+	return [...new Set([...a, ...b])];
+}
 
 /**
  * Follows a parsed command without running anything and lists every program it
@@ -952,7 +1210,8 @@ const union = (a, b) => [...new Set([...a, ...b])];
  * given last, and also the ones before when that assignment may be skipped.
  *
  * `ctx` is what a command finds: `state` (working directory and variables, which
- * it may change), `piped` (commands whose output it reads) and `certain` (it
+ * it may change; `exported` has those of GIT_PLACES that programs get to see, and
+ * `unseen` says that it went to a directory that cannot be entered), `piped` (commands whose output it reads) and `certain` (it
  * runs in any case, not only behind `&&`, `||` or in a loop or condition).
  */
 class ShellWalker {
@@ -966,7 +1225,7 @@ class ShellWalker {
 	}
 
 	script(text, ctx) {
-		if (++this.depth > MAX_DEPTH) throw new Error("command nested too deeply");
+		if (++this.depth > MAX_DEPTH) throw new TooMuch("nested too deeply");
 		const cmds = this.list(new ShellReader(text, this.depth).list(), ctx);
 		this.depth--;
 		return cmds;
@@ -975,7 +1234,13 @@ class ShellWalker {
 	/** The same context for something that runs in a shell of its own. */
 	apart(ctx) {
 		const { state } = ctx;
-		const own = { ...state, dirs: [...state.dirs], vars: new Map(state.vars) };
+		spend(state.vars.size * 4 + state.dirs.length);
+		const own = {
+			...state,
+			dirs: [...state.dirs],
+			vars: new Map(state.vars),
+			exported: new Set(state.exported),
+		};
 		return { ...ctx, state: own };
 	}
 
@@ -984,12 +1249,32 @@ class ShellWalker {
 			const own = end === "&" || stages.length > 1 ? this.apart(ctx) : ctx;
 			const certain = ctx.certain && op !== "&&" && op !== "||";
 			const cmds = [];
-			for (const node of stages.flat()) {
-				const piped = [...ctx.piped, ...cmds];
-				cmds.push(...this.node(node, { ...own, certain, piped }));
+			for (const stage of stages) {
+				const before = [...ctx.piped, ...cmds];
+				const fed = this.fed(stage, { ...own, certain, piped: before });
+				for (const node of stage) {
+					const input = node.type === "simple" ? [] : fed;
+					const piped = [...ctx.piped, ...cmds, ...input];
+					spend(piped.length);
+					cmds.push(...this.node(node, { ...own, certain, piped }));
+				}
 			}
 			return cmds;
 		});
+	}
+
+	/** What a loop or a group reads: `while …; done < file`. */
+	fed(stage, ctx) {
+		if (stage.length < 2) return [];
+		const redirs = stage
+			.filter((n) => n.type === "simple" && !n.words.length)
+			.flatMap((n) => n.redirs)
+			.filter((r) => r.op.startsWith("<"));
+		if (!redirs.length) return [];
+		const node = { type: "simple", assigns: [], words: [], redirs };
+		return this.simple(node, ctx).map((cmd) =>
+			cmd.name ? cmd : { ...cmd, name: "cat" },
+		);
 	}
 
 	node(node, ctx) {
@@ -1045,12 +1330,14 @@ class ShellWalker {
 					);
 				}
 			}
+			spend(results.length * values.length + totalLength(values));
 			results = results
 				.flatMap((r) => values.map((v) => r + v))
 				.map((r) => (r.length > MAX_LENGTH ? UNKNOWN : r));
 			// Too many to list: one that says nothing, never a part of them.
 			if (results.length > MAX_VALUES) results = [UNKNOWN];
 		});
+		spend(totalLength(results));
 		if (assignment) return results.map((r) => r.replaceAll(FIELD_BREAK, " "));
 		const isQuoted = word.some((p) => p.quoted && p.type === "text");
 		return results
@@ -1119,6 +1406,11 @@ class ShellWalker {
 			const gap = array ? FIELD_BREAK : "";
 			values = before.flatMap((b) => values.map((v) => b + gap + v));
 		}
+		if (GIT_PLACES.includes(name)) {
+			if (state.allExport) state.exported.add(name);
+			// It may as well be left without a value.
+			if (!certain && !before.length) values = [...values, UNKNOWN];
+		}
 		if (!certain) values = union(before, values);
 		const long = values.some((v) => v.length > MAX_LENGTH);
 		state.vars.set(
@@ -1130,8 +1422,58 @@ class ShellWalker {
 		}
 	}
 
+	/** `export GIT_DIR=…`, `export "GIT_DIR=…"`, `declare -x GIT_DIR`. */
+	exportPlaces([program, ...rest], words, { state, certain }) {
+		if (program !== "export" && !rest.some((t) => /^-\w*x/.test(t))) return;
+		const removes = rest.some((t) => /^-\w*n/.test(t));
+		const done = words
+			.filter(isAssignment)
+			.map((w) => /^\w+/.exec(w[0].text)[0]);
+		for (const name of GIT_PLACES) {
+			const given = rest
+				.map((t) => /^(\w+)(?:\+?=(.*))?$/s.exec(t))
+				.filter((m) => m?.[1] === name);
+			if (!given.length) continue;
+			const values = given
+				.filter((m) => m[2] !== undefined)
+				.map((m) => escapePattern(m[2]));
+			if (values.length && !done.includes(name)) state.vars.set(name, values);
+			if (removes && certain) state.exported.delete(name);
+			else state.exported.add(name);
+			if (!certain) {
+				state.vars.set(name, [...(state.vars.get(name) ?? []), UNKNOWN]);
+			}
+		}
+	}
+
+	/** Runs a command with settings of its own: `GIT_DIR=x git commit`. */
+	runWith(places, args, ctx) {
+		if (!places.length) return this.run(args, ctx);
+		const { state } = ctx;
+		const exported = new Set(state.exported);
+		const before = GIT_PLACES.map((name) => [name, state.vars.get(name)]);
+		for (const word of places) {
+			this.assign(word, { state, certain: true }, []);
+			state.exported.add(/^\w+/.exec(word[0].text)[0]);
+		}
+		const cmds = this.run(args, ctx);
+		const stays = KEEPS_SETTINGS.test(shellText(args[0]?.p ?? ""));
+		if (stays) {
+			for (const word of places) {
+				state.vars.set(/^\w+/.exec(word[0].text)[0], [UNKNOWN]);
+			}
+			return cmds;
+		}
+		state.exported = exported;
+		for (const [name, values] of before) {
+			if (values) state.vars.set(name, values);
+			else state.vars.delete(name);
+		}
+		return cmds;
+	}
+
 	simple(node, ctx) {
-		if (++this.steps > MAX_STEPS) throw new Error("command too long to follow");
+		if (++this.steps > MAX_STEPS) throw new TooMuch("too many commands");
 		const { state } = ctx;
 		const nested = [];
 		/** The commands a word gets its text from, here or through a variable. */
@@ -1141,6 +1483,7 @@ class ShellWalker {
 			for (const { type, name } of word) {
 				if (type === "variable") subs.push(...(this.origins.get(name) ?? []));
 			}
+			spend(subs.length + word.length);
 			return subs;
 		};
 		for (const word of node.assigns) {
@@ -1155,6 +1498,9 @@ class ShellWalker {
 		const redirs = node.redirs.map(({ op, target, body }) => ({
 			op,
 			subs: subsOf(body ?? target),
+			vars: (body ?? target)
+				.filter((p) => p.type === "variable")
+				.map((p) => p.name),
 			targets: body ? [] : this.expand(target, state).map(shellText),
 			text:
 				body && shellText(this.expand(body, state, { assignment: true })[0]),
@@ -1165,8 +1511,12 @@ class ShellWalker {
 			for (const word of node.words) {
 				if (isAssignment(word)) this.assign(word, ctx, subsOf(word));
 			}
+			const texts = args.map((a) => shellText(a.p));
+			this.exportPlaces(texts, node.words, ctx);
 		}
-		return [...nested, ...this.run(args, { ...ctx, redirs })];
+		const places = node.words.length ? node.assigns.filter(setsGitPlace) : [];
+		const cmds = this.runWith(places, args, { ...ctx, redirs });
+		return [...nested, ...cmds];
 	}
 
 	/** One command line after expansion: the program it starts, and theirs. */
@@ -1175,6 +1525,7 @@ class ShellWalker {
 		let { sudo = false, xargs = false } = ctx;
 		let own = ctx;
 		while (rest.length) {
+			spend(rest.length + rest[0].p.length);
 			const name = nameOf(rest[0]);
 			const prefix = Object.hasOwn(PREFIXES, name) ? PREFIXES[name] : null;
 			if (!prefix) break;
@@ -1207,8 +1558,12 @@ class ShellWalker {
 				if (dir !== undefined) {
 					own = this.apart(own);
 					own.state.cwd = resolve(own.state.cwd, dir);
+					if (isClosed(own.state.cwd)) own.state.unseen = true;
 				}
-				while (/^\w+=/.test(shellText(next[0]?.p ?? ""))) next = next.slice(1);
+				const at = next.findIndex((a) => !/^\w+=/.test(shellText(a.p)));
+				const settings = at < 0 ? next : next.slice(0, at);
+				own = this.withSettings(name, texts, settings, own);
+				next = at < 0 ? [] : next.slice(at);
 			}
 			next = next.slice(prefix.skip);
 			if (!next.length) {
@@ -1232,12 +1587,16 @@ class ShellWalker {
 			rest = next;
 		}
 		if (!rest.length && !ctx.redirs.length) return [];
+		spend(totalLength(rest.map((a) => a.p)) + ctx.redirs.length + 20);
 		const word = rest.length ? shellText(rest[0].p) : "";
 		const cmd = {
 			name: rest.length ? nameOf(rest[0]) : "",
+			word,
 			args: rest.slice(1),
 			texts: rest.slice(1).map((a) => shellText(a.p)),
 			cwd: own.state.cwd,
+			env: gitPlaces(own.state),
+			unseen: own.state.unseen,
 			redirs: ctx.redirs,
 			upstream: ctx.piped,
 			sudo,
@@ -1250,6 +1609,34 @@ class ShellWalker {
 		return cmds;
 	}
 
+	/** The context `env GIT_DIR=x …`, `env -i …` and `sudo GIT_DIR=x …` make. */
+	withSettings(program, options, settings, ctx) {
+		const given = new Map();
+		for (const arg of settings) {
+			const [, name, value] = /^(\w+)=(.*)$/s.exec(shellText(arg.p)) ?? [];
+			if (!GIT_PLACES.includes(name)) continue;
+			given.set(name, [...(given.get(name) ?? []), escapePattern(value)]);
+		}
+		let removed = [];
+		if (program === "env") {
+			const all = options.some((t) => /^(-[0v]*i|--ignore-env)/.test(t));
+			removed = options.flatMap((t, i) => {
+				const m = /^(?:-[i0v]*u|--unset(?:=|$))(.*)$/s.exec(t);
+				return m ? [m[1] || options[i + 1]] : [];
+			});
+			if (all) removed = GIT_PLACES;
+			removed = removed.filter((name) => GIT_PLACES.includes(name));
+		}
+		if (!given.size && !removed.length) return ctx;
+		const own = this.apart(ctx);
+		for (const name of removed) own.state.exported.delete(name);
+		for (const [name, values] of given) {
+			own.state.vars.set(name, values);
+			own.state.exported.add(name);
+		}
+		return own;
+	}
+
 	/** Keeps the text of `echo … > file` and `cat > file <<EOF`. */
 	remember({ name, redirs, texts, upstream }) {
 		if (!/^(echo|printf|cat|tee)$/.test(name)) return;
@@ -1259,6 +1646,7 @@ class ShellWalker {
 		if (name === "tee") files.push(...texts);
 		const said = [...saidText({ name, redirs, texts })];
 		const text = [...said, ...upstream.flatMap(saidText)].join("\n");
+		spend(text.length / 20); // copied, not read
 		if (!text) return;
 		for (const file of files) {
 			const key = resolve("/", file);
@@ -1295,11 +1683,16 @@ class ShellWalker {
 		const { name, args, texts } = cmd;
 		// A script given as an argument reads what its own command would read.
 		const stdin = { ...cmd, name: "cat", args: [], texts: [] };
-		const inner = (text) =>
-			this.script(text, {
+		// `sudo sh -c '…'`: everything in the script runs under sudo.
+		const sudo = cmd.sudo && isShellProgram(name);
+		const inner = (text) => {
+			spend(cmd.upstream.length);
+			return this.script(text, {
 				...this.apart(ctx),
 				piped: [...cmd.upstream, stdin],
+				sudo,
 			});
+		};
 		const joined = (list) => list.map((a) => shellText(a.p)).join(" ");
 		if (name === "cd" || name === "pushd") {
 			this.changeDir(texts, state, name === "pushd");
@@ -1307,6 +1700,17 @@ class ShellWalker {
 			state.cwd = state.dirs.pop() ?? state.cwd;
 		} else if (/^(unset|read|mapfile|readarray|getopts)$/.test(name)) {
 			for (const t of texts) if (/^\w+$/.test(t)) state.vars.set(t, [UNKNOWN]);
+			if (name === "unset" && ctx.certain) {
+				for (const t of texts) state.exported.delete(t);
+			}
+		} else if (name === "set") {
+			// `set -a`: what is assigned from here on is exported.
+			texts.forEach((t, i) => {
+				const named = /^[-+]o$/.test(t) && texts[i + 1] === "allexport";
+				if (named || /^[-+]\w*a/.test(t)) state.allExport = t[0] === "-";
+			});
+			// `set -- rm …; "$@"`: a command can be kept in its arguments.
+			return this.startedBy(cmd, ctx, inner);
 		} else if (name === "printf" && texts[0] === "-v") {
 			state.vars.set(texts[1], [UNKNOWN]);
 		} else if (name === "eval") {
@@ -1354,6 +1758,7 @@ class ShellWalker {
 				...cmd.redirs.flatMap((r) => (r.op === "<" ? r.targets : [])),
 				...cmd.upstream.flatMap((c) => (c.name === "cat" ? c.texts : [])),
 			];
+			spend(files.length * 10);
 			return [
 				...[...shellInput(cmd), ...more].flatMap(inner),
 				...files.flatMap((path) => this.runFile(path, this.apart(ctx))),
@@ -1368,37 +1773,48 @@ class ShellWalker {
 
 	/** `docker exec app rm …`: a program that starts the one in its arguments. */
 	startedBy({ name, args, texts, redirs, upstream }, ctx, inner) {
+		// `… | parallel rm`: what it reads is added at the end, as with xargs.
+		const feeds = LINE_FEEDERS.has(name);
 		const quoted = RUNNERS.has(name)
-			? texts.filter((t) => /\s/.test(t.trim()))
+			? texts
+					.filter((t) => /\s/.test(t.trim()))
+					.flatMap((t) => (feeds ? [t, `${t} ${UNKNOWN}`] : [t]))
 			: [];
 		const at = args.findIndex((a) => JUDGED.test(programName(a.p)));
-		const direct =
-			at < 0
-				? []
-				: this.run(args.slice(at), {
-						...this.apart(ctx),
-						// Its own input counts where it is text; a download that a
-						// program like `tee bash` reads is not run.
-						redirs: redirs.filter((r) => r.op.startsWith("<<")),
-						piped: upstream.filter((c) => saidText(c).length),
-						sudo: false,
-						xargs: false,
-					});
-		return [...quoted.flatMap(inner), ...direct];
+		if (at < 0) return quoted.flatMap(inner);
+		const command = args.slice(at);
+		const own = { ...this.apart(ctx), sudo: false, xargs: false };
+		const cmds = this.run(command, {
+			...own,
+			// Its own input counts where it is text; a download that a
+			// program like `tee bash` reads is not run.
+			redirs: redirs.filter((r) => r.op.startsWith("<<")),
+			piped: upstream.filter((c) => saidText(c).length),
+		});
+		if (feeds) {
+			const fed = [...command, { p: UNKNOWN, subs: [], vars: [] }];
+			const reads = { ...own, xargs: true, redirs: [], piped: upstream };
+			cmds.push(...this.run(fed, reads));
+		}
+		return [...quoted.flatMap(inner), ...cmds];
 	}
 
 	/** `cd` and `pushd`; into a directory that is not there they change nothing. */
 	changeDir(texts, state, push) {
+		spend(100);
 		const to = texts.find((t) => t === "-" || !/^-./.test(t));
 		const before = state.cwd;
 		const next = to === "-" ? state.previous : resolve(before, to ?? homeDir());
 		if (push) state.dirs.push(before);
 		state.previous = before;
-		if (statSync(next, { throwIfNoEntry: false })?.isDirectory())
-			state.cwd = next;
+		if (isDirectory(next)) state.cwd = next;
+		// From there on nobody knows where a relative path leads.
+		if (isClosed(next)) state.unseen = true;
+		else if (state.cwd === next && isAbsolute(to ?? homeDir()))
+			state.unseen = false;
 	}
 
-	findActions({ args, texts }, ctx) {
+	findActions({ args, texts, sudo }, ctx) {
 		const cmds = [];
 		for (let i = 0; i < args.length; i++) {
 			if (!/^-(exec|ok)(dir)?$/i.test(texts[i])) continue;
@@ -1407,26 +1823,67 @@ class ShellWalker {
 			const command = args
 				.slice(from, i)
 				.map((arg) => ({ ...arg, p: arg.p.replace(/\\?\{\\?\}/g, UNKNOWN) }));
-			cmds.push(...this.run(command, { ...this.apart(ctx), redirs: [] }));
+			cmds.push(...this.run(command, { ...this.apart(ctx), redirs: [], sudo }));
 		}
 		return cmds;
 	}
 }
 
+/** False as well when it cannot be told: a loop of links, a name too long. */
+function isDirectory(path) {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+/** Is it a directory, or something below one, that may not be entered? */
+function isClosed(path) {
+	try {
+		if (statSync(path).isDirectory()) accessSync(path, fsConstants.X_OK);
+		return false;
+	} catch (e) {
+		return e?.code === "EACCES" || e?.code === "EPERM";
+	}
+}
+
+/**
+ * Those of GIT_PLACES that are different for a program started here than for the
+ * hook: the value (UNKNOWN when it cannot be told), or null for one taken away.
+ */
+function gitPlaces({ vars, exported }) {
+	const env = {};
+	for (const name of GIT_PLACES) {
+		if (!exported.has(name)) {
+			if (process.env[name] !== undefined) env[name] = null;
+		} else if (vars.has(name)) {
+			const values = vars.get(name);
+			env[name] = values.length === 1 ? shellText(values[0]) : UNKNOWN;
+		}
+	}
+	return env;
+}
+
 /** Shell commands in the arguments of git: aliases, foreach, filters. */
 function gitScripts({ texts }) {
+	const rest = (i) => {
+		spend(texts.length - i);
+		return texts.slice(i + 1).join(" ");
+	};
+	const words = new Set(texts);
 	return texts.flatMap((t, i) => {
-		const rest = texts.slice(i + 1);
 		const named = /^alias\./.test(texts[i - 1] ?? "");
 		const alias = (named ? /^!(.+)$/s : /^alias\.[^=]*=!(.+)$/s).exec(t);
 		if (alias) return [alias[1]];
-		if (t === "foreach" && texts.includes("submodule")) {
-			return [rest.join(" ").replace(/^--\w+ /, "")];
+		if (t === "foreach" && words.has("submodule")) {
+			return [rest(i).replace(/^--\w+ /, "")];
 		}
-		if (t === "run" && texts.includes("bisect")) return [rest.join(" ")];
+		if (t === "run" && words.has("bisect")) return [rest(i)];
 		const option = /^--(?:[a-z]+-filter|exec)(?:=(.*))?$/s.exec(t);
-		if (option) return [option[1] ?? rest[0] ?? ""];
-		return t === "-x" && texts.includes("rebase") ? [rest[0] ?? ""] : [];
+		if (option) return [option[1] ?? texts[i + 1] ?? ""];
+		if (t !== "-x" || !words.has("rebase")) return [];
+		return [texts[i + 1] ?? ""];
 	});
 }
 
@@ -1454,14 +1911,17 @@ export function shellOperands({ name, args, texts }) {
 function saidText({ name, texts, redirs }) {
 	if (/^(echo|printf|yes)$/.test(name)) {
 		const said = texts.filter((t) => !/^-[neE]+$/.test(t));
-		return [said.join(" ").replace(/\\n/g, "\n")];
+		const text = said.join(" ").replace(/\\n/g, "\n");
+		spend(text.length + texts.length);
+		return [text];
 	}
+	spend(redirs.length + 1);
 	// Here-documents and here-strings.
 	return redirs.flatMap((r) => (r.op === "<<<" ? r.targets : (r.text ?? [])));
 }
 
 /** Text that reaches the standard input of a command. */
-const inputText = (cmd) => [
+export const inputText = (cmd) => [
 	...saidText({ ...cmd, name: "" }),
 	...cmd.upstream.flatMap(saidText),
 ];
@@ -1478,44 +1938,259 @@ const homeDir = () => process.env.HOME || homedir();
 /**
  * The programs a command line starts, in order. Each has its `name` (no
  * directory), its `args` as patterns with the commands of their substitutions,
- * the same arguments as plain `texts`, the directory it starts in (`cwd`), its
+ * the same arguments as plain `texts`, the directory it starts in (`cwd`, and
+ * `unseen` when that cannot be told), what it gets of GIT_PLACES (`env`), its
  * redirections, what is piped into it (`upstream`), and whether it runs through
  * sudo or xargs. Throws for a command that is nested too deeply or too long.
  * @param {string} command
  * @param {string} cwd  directory the command starts in
+ * @param {object} env  `env` of the command that starts this one
  */
-export function analyzeCommand(command, cwd) {
-	const state = { cwd, previous: cwd, dirs: [], vars: new Map() };
+export function analyzeCommand(command, cwd, env = {}) {
+	startClock();
+	const given = Object.entries(env).filter(([, value]) => value !== null);
+	const inherited = GIT_PLACES.filter(
+		(name) => process.env[name] !== undefined && env[name] !== null,
+	);
+	const state = {
+		cwd,
+		previous: cwd,
+		dirs: [],
+		vars: new Map(given.map(([name, v]) => [name, [escapePattern(v)]])),
+		exported: new Set([...inherited, ...given.map(([name]) => name)]),
+		allExport: false,
+		unseen: false,
+	};
 	const ctx = { state, piped: [], certain: true };
 	return new ShellWalker().script(String(command), ctx);
 }
 
 const GIT_WITH_VALUE =
-	/^(-c|--namespace|--config-env|--super-prefix|--attr-source|--work-tree)$/;
+	/^(-c|--namespace|--config-env|--super-prefix|--attr-source)$/;
 
 /**
  * Reads a `git` command: the subcommand, its arguments, and the directory it
  * works in after `-C` and `--git-dir`. One that does not exist or cannot be told
- * is ignored: judge the repository at hand rather than guess. Null for any other
- * program.
+ * is ignored: judge the repository at hand rather than guess. `settings` are the
+ * `name=value` given with -c. Null for any other program.
+ *
+ * `place` is there when the command itself says where git has to look, with a
+ * variable or an option: what gitAnswer() needs to ask git the same way. `unsure`
+ * says that nobody can tell where it looks.
  */
-export function gitCall({ name, args, texts, cwd }) {
+export function gitCall({ name, args, texts, cwd, env: given, unseen }) {
 	if (name !== "git") return null;
 	let dir = cwd;
+	let at = cwd; // where git runs; --git-dir does not change it
+	let lost = Boolean(unseen);
+	const env = { ...given };
 	let i = 0;
+	const settings = [];
 	for (; i < texts.length && texts[i].startsWith("-"); i++) {
-		const given = /^--git-dir=(.*)$/s.exec(texts[i])?.[1];
-		if (given !== undefined) dir = resolve(dir, given);
-		else if (/^(-C|--git-dir)$/.test(texts[i])) {
-			dir = resolve(dir, texts[++i] ?? "");
-		} else if (GIT_WITH_VALUE.test(texts[i])) i++;
+		spend(dir.length + 100);
+		const [, long, attached] =
+			/^--(git-dir|work-tree)(?:=(.*))?$/s.exec(texts[i]) ?? [];
+		if (long) {
+			const value = attached ?? texts[++i] ?? "";
+			if (long === "git-dir") dir = resolve(dir, value);
+			env[long === "git-dir" ? "GIT_DIR" : "GIT_WORK_TREE"] = value;
+		} else if (texts[i] === "-C") {
+			const value = texts[++i] ?? "";
+			dir = resolve(dir, value);
+			at = resolve(at, value);
+			if (isAbsolute(value)) lost = false;
+		} else if (texts[i] === "--bare") {
+			// The directory is the repository, unless GIT_DIR says otherwise.
+			const set = env.GIT_DIR ?? (env.GIT_DIR !== null && process.env.GIT_DIR);
+			if (!set) env.GIT_DIR = at;
+		} else if (GIT_WITH_VALUE.test(texts[i])) {
+			if (texts[i] === "-c") settings.push(texts[i + 1] ?? "");
+			i++;
+		}
 	}
+	const values = Object.values(env);
+	const moved = values.length > 0;
+	const known = existsSync(at);
 	return {
+		settings,
 		sub: texts[i] ?? "",
 		args: args.slice(i + 1),
 		texts: texts.slice(i + 1),
 		dir: existsSync(dir) ? dir : cwd,
+		place: moved ? { dir: known ? at : cwd, env } : null,
+		unsure:
+			lost ||
+			isClosed(at) ||
+			(moved && !known) ||
+			values.some((value) => value?.includes(UNKNOWN)),
 	};
+}
+
+/** Where to ask git about a call: as the command does, if it says so itself. */
+const placeOf = ({ dir, place, unsure }) => (place && !unsure ? place : dir);
+
+// An alias under the name of one of these is ignored by git, and most git
+// commands are one of them, so no process has to be started to look.
+const GIT_COMMANDS = new Set(
+	(
+		"add am annotate apply archive backfill bisect blame branch " +
+		"bugreport bundle cat-file check-attr check-ignore check-mailmap " +
+		"check-ref-format checkout checkout-index cherry cherry-pick citool " +
+		"clean clone column commit commit-graph commit-tree config " +
+		"count-objects credential daemon describe diagnose diff diff-files " +
+		"diff-index diff-tree difftool fast-export fast-import fetch " +
+		"fetch-pack filter-branch fmt-merge-msg for-each-ref for-each-repo " +
+		"format-patch fsck gc grep gui hash-object help hook index-pack " +
+		"init instaweb interpret-trailers log ls-files ls-remote ls-tree " +
+		"mailinfo mailsplit maintenance merge merge-base merge-file " +
+		"merge-index merge-tree mergetool mktag mktree multi-pack-index mv " +
+		"name-rev notes pack-objects pack-refs patch-id prune pull push " +
+		"range-diff read-tree rebase receive-pack reflog remote repack " +
+		"replace request-pull rerere reset restore rev-list rev-parse " +
+		"revert rm send-email send-pack shortlog show show-branch " +
+		"show-index show-ref sparse-checkout stage stash status stripspace " +
+		"submodule switch symbolic-ref tag unpack-objects update-index " +
+		"update-ref var verify-commit verify-pack verify-tag version " +
+		"whatchanged worktree write-tree"
+	).split(" "),
+);
+const MAX_ALIASES = 5; // that lead to one another
+
+/** The alias `name` in the configuration git reads at `place`, or "". */
+function configuredAlias(place, name) {
+	const value = askGit(place, "config", "--get", `alias.${name}`);
+	return value === NO_ANSWER ? "" : value;
+}
+
+/**
+ * The commands a git call stands for when its subcommand is an alias, from `-c`
+ * on the same line or from the configuration, as analyzeCommand() gives them.
+ * `written` is false when the alias was not in the command itself.
+ */
+export function aliasCommands(call, depth = 0) {
+	const { sub, texts, dir, place, settings } = call;
+	if (depth >= MAX_ALIASES || GIT_COMMANDS.has(sub)) return [];
+	if (!/^[A-Za-z0-9][\w.-]*$/.test(sub)) return [];
+	const own = settings.findLast((s) =>
+		s.toLowerCase().startsWith(`alias.${sub.toLowerCase()}=`),
+	);
+	const value =
+		own?.slice(sub.length + 7) ?? configuredAlias(placeOf(call), sub);
+	if (!value) return [];
+	// The command behind an alias looks where the alias was told to.
+	const cmds = place
+		? expandedAlias(value, texts, place.dir, place.env)
+		: expandedAlias(value, texts, dir);
+	return cmds.flatMap((cmd) => {
+		const next = gitCall(cmd);
+		if (!next) return [{ cmd, written: own !== undefined }];
+		const inherited = { ...next, settings: [...settings, ...next.settings] };
+		return [
+			{ cmd, written: own !== undefined },
+			...aliasCommands(inherited, depth + 1),
+		];
+	});
+}
+
+/** The commands of an alias with this value: `!` starts a shell command. */
+export function expandedAlias(value, texts, dir, env) {
+	const quoted = texts.map((t) => ` '${t.replaceAll("'", "'\\''")}'`).join("");
+	const text = value.startsWith("!") ? value.slice(1) : `git ${value}`;
+	return analyzeCommand(text + quoted, dir, env);
+}
+
+const repositories = new Map(); // directory -> top level of its repository
+
+/**
+ * The name under which the branch of the repository `dir` is in is kept: its top
+ * level as git gives it, or `dir` when git gives none. NO_ANSWER when git did not
+ * answer; two directories with that name need not be in the same repository.
+ */
+export function repositoryOf(dir) {
+	if (!repositories.has(dir)) {
+		const top = askGit(dir, "rev-parse", "--show-toplevel");
+		repositories.set(dir, top || dir);
+	}
+	return repositories.get(dir);
+}
+
+/**
+ * What the guards get from a git that was out of time or ended by a signal, and
+ * for a command that works in a place nobody can tell (NO_PLACE). No branch has
+ * these names; a guard that needs the answer for a refusal refuses.
+ */
+export const NO_ANSWER = `${UNKNOWN}(git)`;
+export const NO_PLACE = `${UNKNOWN}(place)`;
+export const isUnknownBranch = (name) =>
+	name === NO_ANSWER || name === NO_PLACE;
+
+// The longest each guard can take, of the 30 s it is registered with: 3 s on the
+// clock (MAX_MS, which stands still while git runs), 5 s for all its questions to
+// git together and 1.5 s for the project root, 9.5 s in all. The branch may take
+// what is left of the 5 s, any other question half of them at most.
+const ANSWER_MS = BRANCH_MS / 2;
+let gitTime = BRANCH_MS;
+const answers = new Map();
+
+/**
+ * One question to git, asked once. `place` is a directory, or the `place` of a
+ * gitCall(): a directory with the variables the command gives git.
+ */
+const questionOf = (place, args) =>
+	JSON.stringify(
+		typeof place === "string" ? [place, args] : [place.dir, args, place.env],
+	);
+
+function answerOf(place, args) {
+	const key = questionOf(place, args);
+	if (!answers.has(key)) {
+		const { dir, env } = typeof place === "string" ? { dir: place } : place;
+		const changes =
+			env &&
+			Object.fromEntries(
+				Object.entries(env).map(([name, value]) => [name, value ?? undefined]),
+			);
+		const left = Math.floor(gitTime);
+		const limit = args[0] === "branch" ? left : Math.min(left, ANSWER_MS);
+		const started = performance.now();
+		const answer =
+			limit > 0
+				? runGit(dir, args, limit, changes)
+				: { text: "", silent: true, failed: true };
+		const took = performance.now() - started;
+		gitTime -= took;
+		if (budget.until) budget.until += took;
+		answers.set(key, answer);
+	}
+	return answers.get(key);
+}
+
+/** The answer of git for the guards; or NO_ANSWER. */
+export function gitAnswer(place, ...args) {
+	const { text, silent } = answerOf(place, args);
+	return silent ? NO_ANSWER : text;
+}
+
+/** gitAnswer() for the second stage, where it counts as work. */
+export function askGit(place, ...args) {
+	if (!answers.has(questionOf(place, args))) spend(GIT_COST);
+	return gitAnswer(place, ...args);
+}
+
+/**
+ * The branch in the place a gitCall() names itself. NO_PLACE when git finds no
+ * repository there: an earlier part of the command may still create it.
+ */
+export function branchInPlace({ dir, place }) {
+	const args = ["branch", "--show-current"];
+	// `--git-dir=x/.git` was already asked for as a directory.
+	const named = resolve(place.dir, place.env.GIT_DIR ?? "");
+	if (named === dir && isGitDir(dir) && !existsSync(join(dir, ".git"))) {
+		const branch = askGit(dir, ...args);
+		if (branch) return branch;
+	}
+	const branch = askGit(place, ...args);
+	return answerOf(place, args).failed && branch === "" ? NO_PLACE : branch;
 }
 
 /** Branches no push may delete, overwrite or, for the first three, bypass. */
@@ -1820,12 +2495,40 @@ export function logPath(filename) {
 	return join(dir, filename);
 }
 
+const MAX_LOG_LINE = 2000; // characters
+const LOG_ESCAPES = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
+
 /**
- * Append a line to the log file (automatic newline). Never through a link
- * (see writeLinkFree). Fail silently on error.
+ * One line for a log: control and formatting characters become visible escapes
+ * (valid in JSON as well), so that a path, a command or a file name cannot put
+ * an entry of its own into the log or steer the terminal that shows it.
+ */
+export function logText(text, max = MAX_LOG_LINE) {
+	const all = String(text ?? "");
+	const line = all
+		.slice(0, max)
+		.replace(
+			/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+			(c) =>
+				LOG_ESCAPES[c] ??
+				Array.from(
+					{ length: c.length },
+					(_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`,
+				).join(""),
+		);
+	if (all.length <= max && line.length <= max) return line;
+	const mark = ` [cut, ${all.length} characters]`;
+	return line.slice(0, max - mark.length) + mark;
+}
+
+/**
+ * Append a line to the log file (automatic newline): one line, whatever is in
+ * `line`, and not longer than MAX_LOG_LINE unless it is JSON. Never through a
+ * link (see writeLinkFree). Fail silently on error.
  */
 export function appendLog(file, line) {
-	writeLinkFree(file, `${line}\n`, { append: true });
+	const max = file.endsWith(".jsonl") ? Number.POSITIVE_INFINITY : undefined;
+	writeLinkFree(file, `${logText(line, max)}\n`, { append: true });
 }
 
 /**
@@ -1877,16 +2580,27 @@ export function lineCount(file) {
 }
 
 /**
- * Truncate a log file to the last N lines. Atomic: write to a tmp file, then rename.
- * No partial write during a crash (finding #4). A log that is a link, or that
- * sits behind one, is neither read nor replaced.
+ * Truncate a log file to the last N lines once it has more than `maxLines` lines
+ * or `maxBytes` bytes; what is kept is at most half of `maxBytes`, in whole
+ * lines. Atomic: write to a tmp file, then rename. No partial write during a
+ * crash (finding #4). A log that is a link, or that sits behind one, is neither
+ * read nor replaced.
  */
-export function truncateLog(file, maxLines, keepLines) {
+export function truncateLog(file, maxLines, keepLines, maxBytes = 1_000_000) {
 	const content = readLinkFree(file);
 	if (content === null) return false;
 	const lines = content.split("\n");
-	if (lines.length <= maxLines) return false;
-	const kept = lines.slice(-keepLines).join("\n");
+	const tooBig = Buffer.byteLength(content) > maxBytes;
+	if (lines.length <= maxLines && !tooBig) return false;
+	const last = lines.slice(-keepLines);
+	let bytes = 0;
+	let from = last.length;
+	while (from > 0) {
+		bytes += Buffer.byteLength(last[from - 1]) + 1;
+		if (bytes > maxBytes / 2) break;
+		from--;
+	}
+	const kept = last.slice(from).join("\n");
 	// A name nobody can have prepared, created exclusively: an entry already
 	// there (a link included) is never written through.
 	const tmp = `${file}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
@@ -2019,7 +2733,7 @@ const AUDIT_PUBLIC_REGISTRIES = new Set([
  * Bytes of `file` when it is a regular file of at most `maxBytes`, else null.
  * lstat, never stat: a link is not followed, wherever it leads.
  */
-function readRegularFile(file, maxBytes) {
+export function readRegularFile(file, maxBytes) {
 	try {
 		const st = lstatSync(file);
 		if (!st.isFile() || st.size > maxBytes) return null;
@@ -3018,6 +3732,7 @@ export function runIsolatedAudit(root, manager, timeoutMs = 25_000) {
 			encoding: "utf-8",
 			stdio: ["ignore", "pipe", "pipe"],
 			timeout: Math.max(1, deadline - Date.now()),
+			killSignal: "SIGKILL", // execSync waits for a tool that ignores SIGTERM
 			maxBuffer: 64 * 1024 * 1024,
 			env,
 		});
@@ -3148,11 +3863,15 @@ function writePlanRecord(key, record) {
 	}
 }
 
-/** The plan's bytes, read once. null unless the plan is a regular file. */
+/**
+ * The plan's bytes, read once. null unless the plan is a regular file in real
+ * directories.
+ */
 function readPlanBytes(mdPath) {
 	try {
-		// A link would let the repository choose which file is read, and a
-		// pipe or device would hang the hook.
+		// A link, at the plan or on the way to it, would let the repository
+		// choose which file is read, and a pipe or device would hang the hook.
+		if (!linkFreeDir(dirname(mdPath))) return null;
 		if (!lstatSync(mdPath).isFile()) return null;
 		return readFileSync(mdPath);
 	} catch {

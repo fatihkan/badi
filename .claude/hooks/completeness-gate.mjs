@@ -17,10 +17,34 @@ process.on("unhandledRejection", _badiFailSafe);
 import { basename } from "node:path";
 import { readStdinJson, writeDecision } from "./_util.mjs";
 
+/**
+ * /eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+/ in linear time: every run of token
+ * characters is looked at once, wherever in it the token starts.
+ */
+function hasJwt(text) {
+	const run = /(?<![a-zA-Z0-9_-])([a-zA-Z0-9_-]+)\.(?=eyJ[a-zA-Z0-9_-])/g;
+	for (const [, head] of text.matchAll(run)) {
+		const at = head.indexOf("eyJ");
+		if (at >= 0 && at + 3 < head.length) return true;
+	}
+	return false;
+}
+
 const input = await readStdinJson();
 const toolName = input.tool_name || "";
-const filePath = input.tool_input?.file_path || input.tool_input?.path || "";
-const content = input.tool_input?.content || input.tool_input?.new_string || "";
+// NotebookEdit has fields of its own: notebook_path, and new_source for the
+// text of the cell. That text is checked like the content of a Write.
+const filePath =
+	input.tool_input?.file_path ||
+	input.tool_input?.path ||
+	input.tool_input?.notebook_path ||
+	"";
+const content =
+	input.tool_input?.content ||
+	input.tool_input?.new_string ||
+	input.tool_input?.new_source ||
+	"";
+const likeWrite = toolName === "Write" || toolName === "NotebookEdit";
 
 if (!filePath || !content) process.exit(0);
 
@@ -50,8 +74,7 @@ if (!fileName.startsWith(".env")) {
 		/AKIA[A-Z0-9]{16}/,
 		// Slack
 		/xox[bpsar]-[a-zA-Z0-9-]+/,
-		// JWT
-		/eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+/,
+		{ test: hasJwt },
 		// GitLab PAT
 		/glpat-[a-zA-Z0-9_-]{20,}/,
 		// Google API key
@@ -83,7 +106,7 @@ if (filePath.endsWith("knowledge-base.md")) {
 		);
 		process.exit(0);
 	}
-	if (toolName === "Write") {
+	if (likeWrite) {
 		const lines = content.split("\n").length;
 		if (lines > 200) {
 			writeDecision(
@@ -96,7 +119,7 @@ if (filePath.endsWith("knowledge-base.md")) {
 }
 
 // ─── Memory File Validation ───
-if (filePath.endsWith("memory.md") && toolName === "Write") {
+if (filePath.endsWith("memory.md") && likeWrite) {
 	const lines = content.split("\n").length;
 	if (lines > 100) {
 		writeDecision(

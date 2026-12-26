@@ -2,8 +2,9 @@
 # in the build context ends up inside the image. Keep a checkout's working
 # state and secrets out of it. (dist/ stays: the CLI reads templates from it.)
 
-# VCS and dependencies (installed fresh inside the image)
-.git
+# VCS (at any depth: a nested checkout has its own) and dependencies (installed
+# fresh inside the image)
+**/.git
 node_modules
 *.tgz
 
@@ -12,11 +13,21 @@ node_modules
 .env.*
 .mcp.json
 
+# Material for a separate repository, not part of the CLI
+_bootstrap
+
 # Local notes and test scratch directories
 daily-notes
 .test-tmp
 .test-tmp-*
 .hook-sandbox
+
+# Scan output, as in .gitignore
+security-report
+VULN-FINDINGS.json
+VULN-FINDINGS.md
+TRIAGE.json
+TRIAGE.md
 
 # Working state under .claude/ (mirrors .npmignore, plus what a checkout adds)
 .claude/logs
@@ -35,3 +46,10 @@ daily-notes
 .claude/.compaction-occurred
 .claude/hooks/__counter
 .claude/hooks/quality-gate-active
+.claude/hooks/.badi-hooks-version
+
+# Locally activated skills and their generated index. A trailing slash does not
+# mean "directories only" here, so the two shipped files are let back in.
+.claude/skills/*
+!.claude/skills/.gitkeep
+!.claude/skills/README.md

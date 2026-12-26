@@ -29,7 +29,8 @@ Present the agent's suggestions to the user:
 With user approval:
 - Apply the refactoring steps in order
 - Run the tests after each step
-- Roll back on failure
+- On failure, undo the edits of that step only. Never discard, reset or stash changes that were
+  in the working tree before, unless the user gives a clear yes in this conversation
 
 ### Step 5: Verify and Document
 - Verify all tests pass

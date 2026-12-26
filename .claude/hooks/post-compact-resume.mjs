@@ -14,10 +14,11 @@ process.on("unhandledRejection", _badiFailSafe);
 // Badi - Post-Compaction Resume (SessionStart - Resumed)
 // Restores context after compaction.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
 	projectRoot,
+	readRegularFile,
 	removeLinkFree,
 	writeContextInjection,
 } from "./_util.mjs";
@@ -29,12 +30,11 @@ if (!existsSync(marker)) {
 	process.exit(0);
 }
 
-let compactTime = "unknown";
-try {
-	compactTime = readFileSync(marker, "utf-8").trim() || "unknown";
-} catch {
-	/* no-op */
-}
+// The marker is a file of the project, so what it says is not ours until it has
+// the form pre-compact-handoff writes: no other text gets into the session.
+const TIME_STAMP = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/;
+const said = readRegularFile(marker, 64)?.toString("utf-8").trim() ?? "";
+const compactTime = TIME_STAMP.test(said) ? said : "unknown";
 
 // Reset session counters. Only regular files reached through real
 // directories are removed: with .claude/hooks a link, the files of that name

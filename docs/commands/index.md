@@ -1,6 +1,6 @@
 # Commands
 
-84 slash commands under `.claude/commands/`. Browse the full set:
+86 slash commands under `.claude/commands/` (the active profile decides how many are there). Browse the full set:
 
 ```bash
 badi list --commands

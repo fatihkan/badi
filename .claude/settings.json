@@ -7,12 +7,12 @@
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-bash.mjs\"",
-						"timeout": 5000
+						"timeout": 30
 					},
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/branch-guard.mjs\"",
-						"timeout": 3000
+						"timeout": 30
 					}
 				]
 			},
@@ -22,12 +22,12 @@
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/backup-before-write.mjs\"",
-						"timeout": 3000
+						"timeout": 30
 					},
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/completeness-gate.mjs\"",
-						"timeout": 5000
+						"timeout": 30
 					}
 				]
 			}
@@ -39,7 +39,7 @@
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/log-changes.mjs\"",
-						"timeout": 3000
+						"timeout": 15
 					}
 				]
 			},
@@ -49,7 +49,7 @@
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/track-usage.mjs\"",
-						"timeout": 3000
+						"timeout": 15
 					}
 				]
 			}
@@ -61,7 +61,7 @@
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/log-failures.mjs\"",
-						"timeout": 3000
+						"timeout": 15
 					}
 				]
 			}
@@ -73,7 +73,7 @@
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre-compact-handoff.mjs\"",
-						"timeout": 5000
+						"timeout": 30
 					}
 				]
 			}
@@ -85,12 +85,12 @@
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/session-reset.mjs\"",
-						"timeout": 3000
+						"timeout": 30
 					},
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/dependency-audit.mjs\"",
-						"timeout": 30000
+						"timeout": 90
 					}
 				]
 			},
@@ -100,7 +100,7 @@
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/post-compact-resume.mjs\"",
-						"timeout": 10000
+						"timeout": 15
 					}
 				]
 			}
@@ -112,7 +112,7 @@
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/log-stop-verdict.mjs\"",
-						"timeout": 5000
+						"timeout": 15
 					}
 				]
 			}
@@ -124,7 +124,7 @@
 					{
 						"type": "command",
 						"command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/inject-active-plan.mjs\"",
-						"timeout": 2000
+						"timeout": 15
 					}
 				]
 			}

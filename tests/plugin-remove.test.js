@@ -11,12 +11,14 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
+	renameSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, beforeEach, describe, it } from "node:test";
 import { isPluginName, pluginPath } from "../lib/commands/plugin/_shared.js";
 
@@ -33,12 +35,12 @@ mkdirSync(STUBS);
 if (POSIX) {
 	writeFileSync(
 		join(STUBS, "git"),
-		'#!/bin/sh\necho "git $*" >> "$CALLS"\nfor last; do :; done\n/bin/mkdir "$last"\n',
+		'#!/bin/sh\necho "git $*" >> "$CALLS"\necho "cwd=$(/bin/pwd -P)" >> "$CALLS"\nfor last; do :; done\n/bin/mkdir "$last"\n',
 		{ mode: 0o755 },
 	);
 	writeFileSync(
 		join(STUBS, "npm"),
-		'#!/bin/sh\necho "npm $*" >> "$CALLS"\n[ -z "$NPM_FAIL" ]\n',
+		'#!/bin/sh\necho "npm $*" >> "$CALLS"\necho "cwd=$(/bin/pwd -P)" >> "$CALLS"\n[ -z "$NPM_FAIL" ] || { printf "bad \\033[2J" >&2; exit 1; }\n',
 		{ mode: 0o755 },
 	);
 }
@@ -193,14 +195,37 @@ describe("badi plugin install: directory name", { skip: !POSIX }, () => {
 		["https://github.com/acme/badi-plugin-one.git", "one", "git"],
 		["https://github.com/acme/two", "two", "git"],
 		["git@example.com:three.git", "three", "git"],
+		[
+			"owner/badi-plugin-ten",
+			"ten",
+			"git",
+			"https://github.com/owner/badi-plugin-ten.git",
+		],
+		[
+			"github:owner/eleven",
+			"eleven",
+			"git",
+			"https://github.com/owner/eleven.git",
+		],
+		[
+			"git+https://example.com/acme/twelve",
+			"twelve",
+			"git",
+			"https://example.com/acme/twelve",
+		],
+		["ssh://example.com/acme/thirteen", "thirteen", "git"],
+		[
+			"../local/fourteen.git",
+			"fourteen",
+			"git",
+			() => join(realpathSync(project), "..", "local", "fourteen.git"),
+		],
 		["badi-plugin-four", "four", "npm"],
 		["@acme/badi-plugin-five", "five", "npm"],
 		["six@1.2.0", "six@1.2.0", "npm"],
-		["./seven", "seven", "npm"],
-		["../eight", "eight", "npm"],
-		["/somewhere/else/nine", "nine", "npm"],
+		["seven@^1.2 || 3.x", "seven@^1.2 || 3.x", "npm"],
 	];
-	for (const [source, name, tool] of cases) {
+	for (const [source, name, tool, passedOn = source] of cases) {
 		it(`${source} -> ${name}`, () => {
 			const r = run(["install", source]);
 			assert.equal(r.status, 0, r.stderr);
@@ -211,9 +236,74 @@ describe("badi plugin install: directory name", { skip: !POSIX }, () => {
 			]);
 			const calls = readFileSync(CALLS, "utf-8");
 			assert.ok(calls.startsWith(`${tool} `), calls);
-			assert.ok(calls.includes(source), "the source is passed on unchanged");
+			const expected = typeof passedOn === "function" ? passedOn() : passedOn;
+			assert.ok(calls.includes(`-- ${expected}`), calls);
 		});
 	}
+
+	it("npm pack runs no scripts and not in the project", () => {
+		writeFileSync(join(project, ".npmrc"), "registry=https://example.invalid/");
+		const r = run(["install", "badi-plugin-four"]);
+		assert.equal(r.status, 0, r.stderr);
+		const calls = readFileSync(CALLS, "utf-8");
+		assert.match(calls, /^npm pack --ignore-scripts --pack-destination \//);
+		const dest = calls.match(/--pack-destination (\S+)/)[1];
+		assert.equal(dest, realpathSync(join(plugins, "four")));
+		const cwd = calls.match(/^cwd=(.*)$/m)[1];
+		const work = realpathSync(join(TMP, "home", ".config", "badi", "work"));
+		assert.equal(dirname(cwd), work);
+		// and nothing of it stays behind
+		assert.deepEqual(readdirSync(work), []);
+	});
+
+	it("git clone does not run in the project", () => {
+		const r = run(["install", "owner/twenty"]);
+		assert.equal(r.status, 0, r.stderr);
+		const calls = readFileSync(CALLS, "utf-8");
+		const work = realpathSync(join(TMP, "home", ".config", "badi", "work"));
+		assert.equal(dirname(calls.match(/^cwd=(.*)$/m)[1]), work);
+		assert.deepEqual(readdirSync(work), []);
+		assert.ok(
+			calls.includes(` ${join(realpathSync(plugins), "twenty")}\n`),
+			calls,
+		);
+	});
+
+	it("says that an npm package is stored and not unpacked", () => {
+		const r = run(["install", "badi-plugin-four"]);
+		assert.equal(r.status, 0, r.stderr);
+		assert.match(r.stdout, /stored as a \.tgz archive.*does not unpack it/);
+		assert.doesNotMatch(r.stdout, /installed successfully|not found/);
+		assert.match(run([]).stdout, /npm package is stored as a \.tgz/);
+	});
+
+	it("refuses sources npm would build, and names the accepted forms", () => {
+		for (const source of [
+			"./seven",
+			"../eight",
+			"/somewhere/else/nine",
+			"~/ten",
+			"file:../eleven",
+			"twelve.tgz",
+			"https://example.com/x/thirteen.tgz",
+			"https://example.com/acme/fourteen",
+			"gitlab:acme/fifteen",
+			"acme/sixteen#v1",
+			"https://github.com/acme/seventeen#v1",
+			"alias@npm:other",
+			"alias@github:acme/x",
+			"alias@../x",
+			"git@example.com:eighteen",
+		]) {
+			const r = run(["install", source]);
+			assert.equal(r.status, 1, source);
+			assert.match(r.stderr, /Unsupported plugin source/, source);
+			assert.match(r.stderr, /owner\/repo/);
+			assert.match(r.stderr, /@scope\/name/);
+			assert.equal(existsSync(CALLS), false, source);
+			assertUntouched();
+		}
+	});
 
 	it("refuses a source without a usable name before running anything", () => {
 		for (const source of [
@@ -234,9 +324,10 @@ describe("badi plugin install: directory name", { skip: !POSIX }, () => {
 
 	it("a failed download cleans up only its own directory", () => {
 		mkdirSync(join(project, ".claude", "agents"));
-		const r = run(["install", "../fresh"], { NPM_FAIL: "1" });
+		const r = run(["install", "fresh"], { NPM_FAIL: "1" });
 		assert.equal(r.status, 1);
 		assert.match(r.stderr, /Plugin install failed/);
+		assert.ok(!r.stderr.includes("\u001b[2J"), "raw npm output printed");
 		assert.deepEqual(readdirSync(plugins), ["demo"]);
 		assert.ok(existsSync(join(project, ".claude", "agents")));
 	});
@@ -248,5 +339,59 @@ describe("badi plugin install: directory name", { skip: !POSIX }, () => {
 		assert.match(r.stderr, /already installed/);
 		assert.ok(lstatSync(join(plugins, "taken")).isSymbolicLink());
 		assert.equal(existsSync(CALLS), false);
+	});
+});
+
+// The entry was always checked; the directory it sits in was not.
+describe("badi plugin with a linked parent directory", { skip: !POSIX }, () => {
+	for (const linked of [".claude/plugins", ".claude"]) {
+		for (const args of [
+			["remove", "demo"],
+			["install", "fresh"],
+			["install", "https://github.com/acme/fresh"],
+		]) {
+			it(`${linked} is a link: ${args.join(" ")} is refused`, () => {
+				const outside = join(TMP, `outside-${count}`);
+				renameSync(join(project, linked), outside);
+				symlinkSync(outside, join(project, linked));
+				const before = readdirSync(outside, { recursive: true }).sort();
+
+				const r = run(args);
+				assert.equal(r.status, 1);
+				assert.ok(r.stderr.includes(`${linked} is a symbolic link`), r.stderr);
+				assert.deepEqual(
+					readdirSync(outside, { recursive: true }).sort(),
+					before,
+				);
+				assert.equal(existsSync(CALLS), false);
+			});
+		}
+	}
+});
+
+describe("plugin manifest text on the terminal", () => {
+	it("control characters are escaped by list, show, doctor and graph", () => {
+		const evil = "x\u001b[2J\u009by\n\u202ez";
+		writeFileSync(
+			join(plugins, "demo", "badi-plugin.json"),
+			JSON.stringify({
+				name: evil,
+				version: evil,
+				description: evil,
+				agents: [evil],
+				commands: "not a list",
+				hooks: [evil],
+				skills: { [evil]: [1] },
+				badi: { apiVersion: evil, dependsOn: [`dep-${evil}`] },
+			}),
+		);
+		for (const args of [["list"], ["show", "demo"], ["doctor"], ["graph"]]) {
+			const r = run(args, { FORCE_COLOR: "0" });
+			const out = r.stdout + r.stderr;
+			assert.ok(out.includes("x\\u001b[2J\\u009by"), `${args}: ${out}`);
+			for (const ch of ["\u001b", "\u009b", "\u202e"]) {
+				assert.ok(!out.includes(ch), args.join(" "));
+			}
+		}
 	});
 });

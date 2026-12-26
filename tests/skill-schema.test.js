@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+	broadToolGrants,
 	KNOWN_CATEGORIES,
 	KNOWN_TOOLS,
 	parseRichFrontmatter,
@@ -182,6 +183,38 @@ describe("schema: validateSkill — allowed-tools", () => {
 		m["allowed-tools"] = "   ";
 		const r = validateSkill(m);
 		assert.equal(r.ok, false);
+	});
+
+	it("accepts a scoped rule as one entry", () => {
+		const m = validMeta();
+		m["allowed-tools"] = "Read Bash(git status *), Bash(git log *)";
+		const r = validateSkill(m);
+		assert.equal(r.ok, true);
+		assert.deepEqual(r.warnings, []);
+		assert.deepEqual(broadToolGrants(m["allowed-tools"]), []);
+	});
+
+	it("reads a YAML list, indented or not", () => {
+		for (const pad of ["", "  "]) {
+			const { meta } = parseRichFrontmatter(
+				`---\nname: foo\nallowed-tools:\n${pad}- Read\n${pad}- Bash\nlicense: MIT\n---\n`,
+			);
+			assert.deepEqual(meta["allowed-tools"], ["Read", "Bash"]);
+			assert.equal(meta.license, "MIT");
+			assert.deepEqual(broadToolGrants(meta["allowed-tools"]), ["Bash"]);
+		}
+	});
+
+	it("broadToolGrants finds unscoped grants in every accepted form", () => {
+		assert.deepEqual(broadToolGrants("Read Grep Glob"), []);
+		assert.deepEqual(broadToolGrants("Read, Write,Edit"), ["Write", "Edit"]);
+		assert.deepEqual(broadToolGrants('["Read", "WebFetch"]'), ["WebFetch"]);
+		assert.deepEqual(broadToolGrants("Bash(*) Bash(:*) Bash()"), [
+			"Bash(*)",
+			"Bash(:*)",
+			"Bash()",
+		]);
+		assert.deepEqual(broadToolGrants("*"), ["*"]);
 	});
 
 	it("accepts all known tools", () => {

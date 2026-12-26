@@ -6,22 +6,31 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   schema:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Do not leave the job token in the local git configuration.
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
 
-      # Pull schema from the canonical source (fatihkan/badi)
+      # Pull schema from the canonical source (fatihkan/badi), at a fixed commit:
+      # the files are executed below. Raise the commit to take a newer schema.
       - name: Fetch schema
+        env:
+          BADI_COMMIT: 4090b2d969af136ed2021e6e2f87cef6bdb62035
         run: |
           mkdir -p .ci
-          curl -fsSL https://raw.githubusercontent.com/fatihkan/badi/main/lib/skills/schema.js \
+          curl -fsSL "https://raw.githubusercontent.com/fatihkan/badi/$BADI_COMMIT/lib/skills/schema.js" \
             -o .ci/schema.js
-          curl -fsSL https://raw.githubusercontent.com/fatihkan/badi/main/lib/icerik-helpers.js \
+          curl -fsSL "https://raw.githubusercontent.com/fatihkan/badi/$BADI_COMMIT/lib/icerik-helpers.js" \
             -o .ci/icerik-helpers.js
 
       - name: Validate every SKILL.md
