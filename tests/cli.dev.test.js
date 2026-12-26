@@ -109,6 +109,115 @@ describe("badi dev", () => {
 		}
 	});
 
+	describe("api-test with a password in the URL", () => {
+		// Put together here, so that no part of this file reads as a credential.
+		const password = ["made", "up", "word"].join("-");
+		const withLogin = (rest, user = "someone") =>
+			["http://", user, ":", password, "@", rest].join("");
+
+		// Node's fetch refuses a URL with credentials, so no answer ever comes.
+		// This stand-in sends them the way a browser does, and shows what is
+		// printed if a request with such a URL is answered.
+		const SENDING_FETCH = `data:text/javascript,${encodeURIComponent(`
+			const real = globalThis.fetch;
+			globalThis.fetch = (typed, opts) => {
+				const url = new URL(typed);
+				const login = [url.username, url.password].join(":");
+				url.username = url.password = "";
+				const authorization = "Basic " + Buffer.from(login).toString("base64");
+				return real(url, { ...opts, headers: { ...opts.headers, authorization } });
+			};`)}`;
+
+		async function apiTest(url, nodeArgs = []) {
+			const args = [...nodeArgs, BIN, "dev", "api-test", url];
+			const opts = { encoding: "utf-8", timeout: 15000 };
+			const r = await promisify(execFile)(process.execPath, args, opts).then(
+				(done) => ({ ...done, code: 0 }),
+				(e) => e,
+			);
+			return { code: r.code, out: r.stdout + r.stderr };
+		}
+
+		async function withServer(answer, use) {
+			const seen = [];
+			const server = createServer((req, res) => {
+				seen.push(req);
+				answer(req, res);
+			});
+			await new Promise((done) => server.listen(0, "127.0.0.1", done));
+			try {
+				await use(`127.0.0.1:${server.address().port}`, seen);
+			} finally {
+				server.close();
+			}
+		}
+
+		it("a request that fails: refused by fetch, no server, no valid URL", async () => {
+			await withServer(
+				(_req, res) => res.end("ok"),
+				async (host, seen) => {
+					const { code, out } = await apiTest(withLogin(`${host}/a`));
+					assert.equal(code, 1, out);
+					assert.ok(out.includes(`API Test: GET http://[hidden]@${host}/a`));
+					assert.match(out, /Error: .*http:\/\/\[hidden\]@127/);
+					assert.ok(!out.includes(password), out);
+					assert.equal(seen.length, 0);
+				},
+			);
+			for (const [url, nodeArgs] of [
+				[withLogin("127.0.0.1:9/"), ["--import", SENDING_FETCH]],
+				[withLogin("127.0.0.1:port/"), []],
+				[withLogin("127.0.0.1/").replace("made-", "made/"), []],
+				[withLogin("127.0.0.1/").replace("//", ""), []],
+			]) {
+				const { code, out } = await apiTest(url, nodeArgs);
+				assert.equal(code, 1, out);
+				assert.match(out, /API Test: GET http:(?:\/\/)?\[hidden\]@127/);
+				assert.doesNotMatch(out, /up-word|someone/);
+			}
+		});
+
+		it("a request that succeeds, with an answer that repeats the password", async () => {
+			await withServer(
+				(req, res) => {
+					const sent = req.headers.authorization.split(" ")[1];
+					const login = Buffer.from(sent, "base64").toString();
+					res.statusCode = 201;
+					res.setHeader("Location", withLogin(req.headers.host, "other"));
+					res.setHeader("X-Echo", login);
+					res.end(req.url === "/json" ? JSON.stringify({ login }) : login);
+				},
+				async (host, seen) => {
+					for (const path of ["text", "json"]) {
+						const { code, out } = await apiTest(withLogin(`${host}/${path}`), [
+							"--import",
+							SENDING_FETCH,
+						]);
+						assert.equal(code, 0, out);
+						assert.ok(out.includes(`GET http://[hidden]@${host}/${path}`), out);
+						assert.match(out, /x-echo +someone:\[hidden\]/);
+						assert.match(out, /Body:\n[\s\S]*someone:\[hidden\]/);
+						assert.match(out, /location +http:\/\/\[hidden\]@127/);
+						assert.ok(!out.includes(password), out);
+					}
+					assert.equal(seen.length, 2);
+				},
+			);
+		});
+
+		it("an @ in the path or the query is not taken for a login", async () => {
+			await withServer(
+				(_req, res) => res.end("ok"),
+				async (host, seen) => {
+					const { code, out } = await apiTest(`http://${host}/@me?to=a@b`);
+					assert.equal(code, 0, out);
+					assert.ok(out.includes(`GET http://${host}/@me?to=a@b`), out);
+					assert.equal(seen[0].url, "/@me?to=a@b");
+				},
+			);
+		});
+	});
+
 	it("hideValues hides a value, its words, and the longer one first", () => {
 		const hide = (text) => hideValues(text, ["Bearer abcdefgh", "abcdefghij"]);
 		assert.equal(hide("x Bearer abcdefgh y"), "x [hidden] y");

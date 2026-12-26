@@ -453,6 +453,10 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   once reddediyor ve anahtari hicbir hatada yazmiyor. `badi dev api-test`, satir
   sonu iceren bir baslik degerini reddediyor; sunucunun yaniti ya da bir hata bir
   baslik degerini tekrarlarsa yerine `[hidden]` gosteriyor.
+- **`badi dev api-test`, URL'ye yazilan kullanici adini ve parolayi basmiyor.**
+  Istek satiri, hatalar ve yonlendirme hedefi `[hidden]@` gosteriyor; 4 ya da
+  daha fazla karakterli bir parola, bir yanit ya da hata onu tekrarlarsa da
+  gizleniyor.
 - **Hook loglari girdi basina tek satir tutuyor, hook'lar takili kalmiyor.**
   Log girdisindeki kontrol karakterleri kacis dizisi olarak gosteriliyor,
   girdiler 2.000 karakterde kesiliyor, yaklasik 1 MB'i asan loglar oturum
@@ -547,8 +551,9 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   `.gemini/settings.json`'i istege bagli sayiyor ve hook'larin bash
   gerektirdigini artik soylemiyor. Okuyamadigi bir `settings.json` icin
   `badi update` onermek yerine dosyayi elle duzeltmenizi istiyor.
-- **`badi agent status --format json`, uyari varken 2 ile cikiyor;** metin bicimi
-  gibi.
+- **`badi agent status --format json`, bir watcher'in raporuna ulasilamadiginda 2
+  ile cikiyor.** Bir rapora yazilmis uyarilarda cikis kodu yine 0; metin bicimi
+  onceki gibi her uyarida 2 ile cikiyor.
 - **Hook timeout'lari saniye olarak yaziliyor.** Claude Code'un okudugu birim bu;
   eski sablonlarda milisaniye degerleri vardi. Guard'lar ve bir aractan once
   calisan diger hook'lar 30, dependency audit 90 saniye aliyor. Qwen Code
@@ -672,7 +677,9 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   soyluyor; `remove` watcher dosyasini yine siliyor. `badi agent list` bu
   durumda `[not installed]` yerine kaydin bilinmedigini gosteriyor. Gecerli UTF-8
   olmayan bir crontab baytlarini koruyor; 10 saniye icinde yanit vermeyen bir
-  crontab programi hata olarak bildiriliyor.
+  crontab programi hata olarak bildiriliyor. Yazma icin sure 120 saniye, cunku
+  macOS once izin isteyebiliyor; sure dolarsa mesaj, yeniden denemeden once
+  `crontab -l` ciktisina bakmanizi soyluyor.
 - **Basarisiz bir bellekten cikarma temizlendi diye bildiriliyordu.**
   `badi agent uninstall`, launchd ya da systemd isi bellekten cikaramadiginda
   artik uyariyor.

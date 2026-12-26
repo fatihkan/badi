@@ -194,7 +194,7 @@ describe("cron adapter with a stand-in run", () => {
 		...over,
 	});
 
-	it("puts the time limit on every call", () => {
+	it("puts a time limit on every call, a longer one on a write", () => {
 		const seen = [];
 		const run = (_cmd, args, opts) => {
 			seen.push([args[0], opts.timeout, opts.killSignal]);
@@ -208,24 +208,41 @@ describe("cron adapter with a stand-in run", () => {
 			seen.map(([arg]) => arg),
 			["-l", "-", "-l", "-", "-l", "-l"],
 		);
-		for (const [, timeout, signal] of seen) {
-			assert.equal(timeout, 10000);
+		for (const [arg, timeout, signal] of seen) {
+			assert.equal(timeout, arg === "-" ? 120000 : 10000);
 			assert.equal(signal, "SIGKILL");
 		}
 	});
 
-	it("a write that gets no answer is an error", () => {
-		const run = (_cmd, args) =>
-			args[0] === "-l"
-				? answer()
-				: answer({
-						status: null,
-						error: Object.assign(new Error("x"), { code: "ETIMEDOUT" }),
-					});
+	it("a write that is ended by the limit says what to look at, and no more", {
+		skip: !POSIX,
+	}, () => {
+		// The stand-in program replaces the table and then does not end. Only
+		// this test's limit is short, the adapter's own is in the message.
+		const program = join(base, "bin", "crontab");
+		writeFileSync(
+			program,
+			CRONTAB.replace(
+				'-) exec /bin/cat >"$BADI_TEST_CRONTAB" ;;',
+				'-) /bin/cat >"$BADI_TEST_CRONTAB"; exec /bin/sleep 40 ;;',
+			),
+		);
+		const run = (_cmd, args, opts) =>
+			spawnSync(program, args, {
+				...opts,
+				timeout: args[0] === "-" ? 2000 : opts.timeout,
+			});
 		assert.throws(
 			() => cron.install(job(), { run }),
-			/crontab write failed: no answer within 10 seconds/,
+			(e) => {
+				assert.match(e.message, /did not finish within 120 seconds/);
+				assert.match(e.message, /permission dialog may have been waiting/);
+				assert.match(e.message, /Look at "crontab -l" before you try again/);
+				assert.doesNotMatch(e.message, /not changed|unchanged/);
+				return true;
+			},
 		);
+		assert.match(readFileSync(table, "utf-8"), /# badi-watcher:web/);
 	});
 
 	it("'no crontab' counts only when every line says so", () => {

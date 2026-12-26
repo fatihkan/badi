@@ -132,11 +132,54 @@ describe("a watcher whose report is behind a link", {
 		assert.match(r.stderr, /failing\.md is not a regular file/);
 	});
 
-	it("status in json exits 0 when there is no alert", () => {
+	it("an unreachable report beside an ordinary alert: status in json exits 2", () => {
+		// The watcher names another report, and its default one has an alert.
+		const file = watcher(watchers, "failing", "missing.txt");
+		assert.equal(agent("run", "failing").status, 2);
+		writeFileSync(
+			file,
+			readFileSync(file, "utf-8").replace(
+				"every:",
+				"report_to: .claude/workspace/watcher-reports/other.md\nevery:",
+			),
+		);
+		symlinkSync("nowhere.md", join(reports, "other.md"));
+		const r = agent("status", "--format", "json");
+		assert.equal(r.status, 2, r.stderr);
+		assert.equal(JSON.parse(r.stdout)[0].alerts, 2);
+	});
+});
+
+describe("exit code of status when every report can be reached", () => {
+	it("no alert: 0 in text and in json", () => {
 		watcher(watchers, "calm");
+		assert.equal(agent("status").status, 0);
 		const r = agent("status", "--format", "json");
 		assert.equal(r.status, 0, r.stderr);
 		assert.equal(JSON.parse(r.stdout)[0].alerts, 0);
+	});
+
+	it("an alert recorded in the report: 2 in text, 0 in json", () => {
+		watcher(watchers, "failing", "missing.txt");
+		assert.equal(agent("run", "failing").status, 2);
+		const text = agent("status");
+		assert.equal(text.status, 2, text.stderr);
+		assert.match(text.stdout, /failing\s+!! 1 alerts/);
+		const json = agent("status", "--format", "json");
+		assert.equal(json.status, 0, json.stderr);
+		assert.equal(JSON.parse(json.stdout)[0].alerts, 1);
+	});
+
+	it("a pipe gets all of a long json output", () => {
+		watcher(watchers, "failing", "missing.txt");
+		assert.equal(agent("run", "failing").status, 2);
+		const report = join(reports, "failing.md");
+		const entry = readFileSync(report, "utf-8").match(/^## [\s\S]*/m)[0];
+		writeFileSync(report, `${entry}\n`.repeat(2000));
+		const r = agent("status", "--format", "json");
+		assert.equal(r.status, 0, r.stderr);
+		assert.ok(r.stdout.length > 200_000, String(r.stdout.length));
+		assert.equal(JSON.parse(r.stdout)[0].alerts, 2000);
 	});
 });
 
@@ -186,6 +229,7 @@ describe("watchers behind a link", {
 		assert.match(status.stdout, /calm\s+OK/);
 		assert.match(status.stdout, /secretive\s+!! 1 alerts/);
 		assert.match(status.stdout, IS_LINK);
+		assert.equal(agent("status", "--format", "json").status, 2);
 
 		for (const args of commands.slice(3)) {
 			const r = agent(...args);

@@ -437,6 +437,9 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   control characters before any request, and never print it in an error.
   `badi dev api-test` refuses a header value with a line break and shows
   `[hidden]` where the server's answer or an error repeats a header value.
+- **`badi dev api-test` does not print a user name and password typed into the
+  URL.** The request line, errors and a redirect target show `[hidden]@`, and a
+  password of 4 or more characters is hidden where an answer or error repeats it.
 - **Hook logs hold one line per entry, and hooks do not hang.** Control
   characters in a log entry are shown as escapes, entries are cut at 2,000
   characters, and logs over about 1 MB are trimmed at session start. Hooks end
@@ -531,8 +534,9 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   `.gemini/settings.json` as optional, and no longer says that hooks require
   bash. For a `settings.json` it cannot read, it asks you to correct the file by
   hand instead of suggesting `badi update`.
-- **`badi agent status --format json` exits 2 when there is an alert,** as the
-  text format does.
+- **`badi agent status --format json` exits 2 when the report of a watcher
+  cannot be reached.** Alerts recorded in a report still leave it at 0; the text
+  format exits 2 on any alert, as before.
 - **Hook timeouts are written in seconds.** That is the unit Claude Code reads;
   older templates held millisecond values. The guards and the other hooks that
   run before a tool have 30 seconds, the dependency audit has 90. Qwen Code
@@ -655,7 +659,9 @@ This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/
   `remove` still deletes the watcher file. `badi agent list` shows the
   registration as unknown then, instead of `[not installed]`. A crontab that is
   not valid UTF-8 keeps its bytes, and a crontab program that does not answer
-  within 10 seconds is reported as an error.
+  within 10 seconds is reported as an error. A write has 120 seconds, because
+  macOS can ask for permission first; when they run out, the message says to look
+  at `crontab -l` before trying again.
 - **A failed unload was reported as cleaned up.** `badi agent uninstall` now
   warns when launchd or systemd could not unload the job.
 - **A watcher report that cannot be reached was left out of `agent status`.** It
