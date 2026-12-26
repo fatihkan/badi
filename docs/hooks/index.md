@@ -1,13 +1,13 @@
 # Hooks
 
-14 safety hooks under `.claude/hooks/`. Run automatically at PreToolUse / PostToolUse / PostToolUseFailure / UserPromptSubmit / SessionStart / PreCompact / Stop events.
+14 hooks under `.claude/hooks/`. 13 are registered by default; `skill-router` is opt-in. They run automatically at PreToolUse / PostToolUse / PostToolUseFailure / UserPromptSubmit / SessionStart / PreCompact / Stop events.
 
 ## Universal safety (npm + plugin)
 
 | Hook | Trigger | Purpose |
 |------|---------|---------|
 | `guard-bash.mjs` | PreToolUse(Bash) | Blocks destructive commands in many spellings: recursive forced deletes of any target (also inside the project), forced pushes, `git reset --hard`, `chmod 777`, a download piped into a shell, uploads of credentials files, `dd of=/dev/`, etc. Two stages: patterns over the raw text, which also match inside quotes, comments and here-documents, then a reader of the command that can only refuse more. A command too long or too deeply nested to check is refused. Refusals are logged. |
-| `branch-guard.mjs` | PreToolUse(Bash) | Refuses direct `git commit` on `main`/`master`/`production`; forced pushes to and deletions of those branches and `release/*`, whatever is checked out; forced pushes while `main`, `master` or `release/*` is checked out; forced pushes to a branch given only as a variable; and pushes of another branch onto `main`/`master`/`production`. Forced pushes through a git alias count too. A plain `git push origin main` passes. |
+| `branch-guard.mjs` | PreToolUse(Bash) | Refuses direct `git commit` on `main`/`master`/`production`; forced pushes to and deletions of those branches and `release/*`, whatever is checked out; forced pushes while `main`, `master` or `release/*` is checked out; forced pushes to a branch given only as a variable; and pushes of another branch onto `main`/`master`/`production`. Forced pushes through a git alias count too. When git does not answer within about five seconds, what depends on the current branch is refused. A plain `git push origin main` passes. |
 
 Both ship in the Claude Code plugin path (v1.16.5+) so plugin users get the same Bash-level protections as npm users.
 
@@ -52,6 +52,6 @@ When a hook fails or times out, Claude Code lets the tool call continue under it
 
 ## Updating an older project
 
-`badi update` replaces the shipped hook scripts that differ from the installed badi. In `.claude/settings.json` it rewrites the old `.sh` commands, relative `.mjs` commands, the `SessionStart` matchers `new` and `resumed`, and old timeouts of badi's hooks. Previous copies go to `.claude/backups/hooks-before-update-<date>-<time>/`. Everything else in the file is kept, and `settings.local.json` is never changed. Start a new Claude Code session afterwards.
+`badi update` replaces the shipped hook scripts that differ from the installed badi. In `.claude/settings.json` it rewrites the old `.sh` commands, relative `.mjs` commands, the `SessionStart` matchers `new` and `resumed`, and old timeouts of badi's hooks. Previous copies go to `.claude/backups/hooks-before-update-<date>-<time>/`. Everything else in the file is kept, and `settings.local.json` is never changed: when that file still registers old `.sh` hooks, `update` names the entries, ends with "Update incomplete" and exits 1, and you edit it by hand. Start a new Claude Code session afterwards.
 
-`badi doctor` fails while a settings file still calls an old `.sh` hook, and warns when the guards are not registered for the Bash tool. A `.claude` or `.claude/hooks` that is a symbolic link is refused by `init` and `update`.
+`badi doctor` fails while a settings file still calls an old `.sh` hook, and warns when the guards are not registered for the Bash tool, or are registered with `async`, `asyncRewake`, an `if` field or a timeout below one second, so that they cannot stop every command. `badi update` ends with the same warnings. A `.claude` or `.claude/hooks` that is a symbolic link is refused by `init` and `update`.

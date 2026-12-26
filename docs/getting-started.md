@@ -15,13 +15,16 @@ npx @fatihkan/badi init
 badi doctor
 ```
 
-`badi init` interactively prompts for which harness to write files for (Claude Code, Cursor, Gemini CLI, or all). Non-interactive use:
+`badi init` interactively prompts for which harness to write files for (Claude Code, Cursor, Gemini CLI, Windsurf, AGENTS.md, Qwen Code, or all). Non-interactive use:
 
 ```bash
 badi init --harness claude     # Claude Code only
 badi init --harness cursor     # Cursor only
 badi init --harness gemini     # Gemini CLI only
-badi init --harness all        # All three
+badi init --harness windsurf   # Windsurf only
+badi init --harness agents     # AGENTS.md only
+badi init --harness qwen       # Qwen Code only
+badi init --harness all        # All six
 ```
 
 To update an existing project after upgrading badi:
@@ -41,7 +44,7 @@ badi doctor    # verify
 /plugin install badi@badi-marketplace
 ```
 
-The plugin path ships agents, slash commands, and the two universal safety hooks (`guard-bash`, `branch-guard`). For the full hook suite plus the multi-harness compiler and the `badi` CLI toolchain, use the npm path.
+The plugin path ships agents, slash commands, and three hooks: the two universal safety hooks (`guard-bash`, `branch-guard`) and `inject-active-plan`. For the full hook suite plus the multi-harness compiler and the `badi` CLI toolchain, use the npm path.
 
 ## First steps
 
@@ -49,7 +52,7 @@ The plugin path ships agents, slash commands, and the two universal safety hooks
 # List the 30 agents
 badi list --agents
 
-# Browse the 84 commands
+# Browse the 86 commands
 badi list --commands
 
 # See what skills are available

@@ -2,7 +2,7 @@
 
 Badi ships 30 specialized agents under `.claude/agents/`. Each agent declares its tools, permissionMode, and (for read-only agents) disallowedTools so Claude Code 2.1.119+ honors the policy in headless/`--print` execution.
 
-## Read-only / advisor agents (19)
+## Read-only / advisor agents (22)
 
 Cannot Write, Edit, or NotebookEdit:
 

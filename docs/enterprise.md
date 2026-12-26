@@ -36,7 +36,7 @@ Claude Code 2.1.126 widened this flag's scope:
 
 In Claude Code 2.1.139, hooks now run without terminal access (terminal corruption fix). Badi's 14 hooks (verified by `tests/hooks-isolation.test.js`) are **fully compliant** with Anthropic's new isolation rules:
 
-- 13 hooks: JSON output protocol or log-only
+- 12 hooks: JSON output protocol or log-only
 - 1 hook (`dependency-audit.mjs`): refactored to the `writeContextInjection()` JSON protocol in v1.31.0
 - 1 hook (`post-compact-resume.mjs`): refactored to `writeContextInjection()` in v1.31.0
 - 0 hooks: ANSI escape or terminal manipulation
