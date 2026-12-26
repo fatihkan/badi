@@ -21,13 +21,16 @@ jobs:
         with:
           node-version: 20
 
-      # Pull schema from the canonical source (fatihkan/badi)
+      # Pull schema from the canonical source (fatihkan/badi), at a fixed commit:
+      # the files are executed below. Raise the commit to take a newer schema.
       - name: Fetch schema
+        env:
+          BADI_COMMIT: 4090b2d969af136ed2021e6e2f87cef6bdb62035
         run: |
           mkdir -p .ci
-          curl -fsSL https://raw.githubusercontent.com/fatihkan/badi/main/lib/skills/schema.js \
+          curl -fsSL "https://raw.githubusercontent.com/fatihkan/badi/$BADI_COMMIT/lib/skills/schema.js" \
             -o .ci/schema.js
-          curl -fsSL https://raw.githubusercontent.com/fatihkan/badi/main/lib/icerik-helpers.js \
+          curl -fsSL "https://raw.githubusercontent.com/fatihkan/badi/$BADI_COMMIT/lib/icerik-helpers.js" \
             -o .ci/icerik-helpers.js
 
       - name: Validate every SKILL.md

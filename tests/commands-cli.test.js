@@ -1,13 +1,18 @@
 // commands CLI unit tests — paths, migrate, applyProfile, route.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	applyProfile,
-	listMarkdownFiles,
 	migrateToVault,
 	paths,
 	readProfileState,
@@ -30,6 +35,11 @@ beforeEach(() => {
 afterEach(() => {
 	rmSync(tmp, { recursive: true, force: true });
 });
+
+const listMarkdownFiles = (dir) =>
+	readdirSync(dir)
+		.filter((f) => f.endsWith(".md"))
+		.map((f) => f.slice(0, -3));
 
 function seedCommands(dir, names) {
 	for (const n of names) {

@@ -143,7 +143,40 @@ describe("badi plan refuses links", { skip }, () => {
 		assert.equal(status.hasPlan, false);
 		const list = plan("list");
 		assert.equal(list.status, 0, list.out);
-		assert.match(list.out, /x .*pending.*\(no \.md\)/);
+		assert.match(
+			list.out,
+			/x .*pending.*\(x\.md is a symbolic link; remove it\)/,
+		);
+		assert.doesNotMatch(list.out, /OUTSIDE-TEXT/);
+	});
+
+	it("status and list name linked files and do not advise approving", () => {
+		symlinkSync("gone", join(plans, "x.approved"));
+		const status = plan("status", "x");
+		assert.equal(status.status, 1);
+		assert.match(
+			status.out,
+			/x\.approved is a symbolic link; remove it from \.claude\/plans\/ first/,
+		);
+		assert.doesNotMatch(status.out, /run `badi plan approve/);
+		assert.match(
+			plan("list").out,
+			/\(x\.approved is a symbolic link; remove it\)/,
+		);
+
+		symlinkSync("gone", join(plans, "x.denied"));
+		assert.match(
+			plan("list").out,
+			/x\.approved and x\.denied are symbolic links; remove them/,
+		);
+		const { links } = JSON.parse(plan("status", "x", "--format", "json").out);
+		assert.deepEqual(links, ["x.approved", "x.denied"]);
+
+		// The advice works.
+		rmSync(join(plans, "x.approved"));
+		rmSync(join(plans, "x.denied"));
+		assert.equal(plan("approve", "x").status, 0);
+		assert.doesNotMatch(plan("list").out, /symbolic link/);
 	});
 
 	it("a project directory reached through a link of the user's own works", () => {

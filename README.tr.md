@@ -581,7 +581,7 @@ badi init --force    # Zorla yeniden kurar (ozel degisiklikler kaybolur)
 
 ### `... is a symbolic link; badi does not follow links inside a project`
 
-badi bir projedeki symlink uzerinden yazmaz, silmez ve kopyalamaz; link proje icinde kalsa da. Belirtilen yere gercek bir dizin ya da dosya koyup komutu yeniden calistirin.
+badi bir projedeki symlink uzerinden yazmaz, silmez ve kopyalamaz; link proje icinde kalsa da. `badi agent`, `plugin`, `commands`, `content` ve `kb` gibi proje dosyalarini listeleyen ya da okuyan komutlarin cogu da linkleri reddeder. Belirtilen yere gercek bir dizin ya da dosya koyup komutu yeniden calistirin.
 
 ### `badi: command not found`
 
@@ -610,7 +610,7 @@ mv .claude/settings.json .claude/settings.json.bak
 
 ```bash
 npm install
-npm test           # 2683 test, 410 suite
+npm test           # 2897 test, 432 suite
 npm run lint       # Biome ile kod kalitesi
 npm run format     # Biome ile formatlama
 ```
@@ -619,7 +619,7 @@ npm run format     # Biome ile formatlama
 
 | Surum | Icerik |
 |-------|--------|
-| **v1.39.0** | **Hook, watcher, plan ve audit tarafinda guvenlik sertlestirmesi.** `guard-bash` ve `branch-guard` artik komutu bir shell gibi de okur; ayni yikici komutun baska yazimlari da reddedilir ve bir push yalnizca acik branch'e gore degil, hedefine gore degerlendirilir. Bagimlilik audit'i proje disinda izole bir kopyada calisir; calismamis bir audit artik temiz gorunmez. Plan onayi kullanicinin config dizinine yazilir ve planin icerigine baglanir; kurulu watcher'lar incelenen icerige sabitlenir. `badi update` hook script'lerini guncel tutar ve `settings.json`'daki eski hook kayitlarini onarir; badi bir projedeki symlink'ler uzerinden yazmaz; skill'ler salt okunur on onayla gelir. **Yukseltmeden sonra, var olan her projede bir kez:** `badi update` calistirin, planlari yeniden onaylayin, watcher'lari yeniden kurun. v1.28-v1.38 ve tum davranis degisiklikleri icin: [CHANGELOG.tr.md](CHANGELOG.tr.md). 1335 → 2683 test. |
+| **v1.39.0** | **Hook, watcher, plan ve audit tarafinda guvenlik sertlestirmesi.** `guard-bash` ve `branch-guard` artik komutu bir shell gibi de okur; ayni yikici komutun baska yazimlari da reddedilir ve bir push yalnizca acik branch'e gore degil, hedefine gore degerlendirilir. Bagimlilik audit'i proje disinda izole bir kopyada calisir; calismamis bir audit artik temiz gorunmez. Plan onayi kullanicinin config dizinine yazilir ve planin icerigine baglanir; kurulu watcher'lar incelenen icerige sabitlenir. `badi update` hook script'lerini guncel tutar ve `settings.json`'daki eski hook kayitlarini onarir; badi bir projedeki symlink'ler uzerinden yazmaz; skill'ler salt okunur on onayla gelir. **Yukseltmeden sonra, var olan her projede bir kez:** `badi update` calistirin, planlari yeniden onaylayin, watcher'lari yeniden kurun; var olan komut ve ajanlari yalnizca `badi update --force` yeniler ve bunlarin kopyasini saklamaz. v1.28-v1.38 ve tum davranis degisiklikleri icin: [CHANGELOG.tr.md](CHANGELOG.tr.md). 1335 → 2897 test. |
 | **v1.27.0** | **`expo-*` skill ailesi (12 kategori, advisory) + hook defensive fail-safe (#162).** Expo + React Native mobil gelistirme yasam dongusu: `expo-orchestrator` + `expo-router` + EAS uclu (build/submit/update) + `expo-config-plugin` + `expo-prebuild` + `expo-modules` + `expo-dev-client` + `expo-notifications` + `expo-app-config` + `expo-troubleshooting`. Her skill advisory only — Badi yapilandirma, komut sirasi ve trade-off rehberlik eder; gercek build/submit/update kullanici tarafindan calistirilir. Stack-map: 6 yeni detection entry (`eas.json`, `expo-router`, `expo-modules`, `expo-notifications`, `expo-dev-client`, `expo-config-plugin`); mevcut `expo` entry genisledi. 13 hook'a defensive `uncaughtException`/`unhandledRejection` handler eklendi (exit 0; `BADI_HOOK_DEBUG=1` opt-in stderr). 805 → 868 test (+53 hook fail-safe). |
 | **v1.26.0** | **Profil bazli komut yonetimi + prompt-aware komut routing.** Yeni `.claude/commands-vault/` canonical store (77 komut); `badi commands migrate / profile <core\|dev\|content\|all> / restore` aktif komutlari profile gore filtreler (core 21 / dev 39 / content 17 / pentest 0). Top 10 sisman komut slim'lendi (~%24 token / %45 satir azalisi, bilgi kaybi yok). Yeni `badi commands route "<prompt>"` + `--inject` flag; `skill-router.mjs` hook hem skills hem commands router'i cagiriyor. 774 → 805 test. |
 | **v1.25.0** | **pentest-* skill ailesi (25 kategori, advisory/defensive).** Yetkili penetration-testing engagement disiplini vault'a eklendi: orchestrator + engagement + recon + web + api + bizlogic + bugbounty + ad + cloud + mobile + wireless + cicd + social + llm + privesc + credentials + threat-model + detection + forensics + malware + stig + report + ctf + exploit-chain + opsec-evidence. Live exploit / payload / C2 acikca disarida — metodoloji, output analiz, detection rule, raporlama. 0xSteph/pentest-ai-agents (MIT) engagement disiplini esin kaynagi (scope-guard, OPSEC QUIET/MODERATE/LOUD, hard refusal). 768 → 774 test. |

@@ -80,6 +80,15 @@ describe("release checks (post C2 refactor)", () => {
 			assert.equal(checkNpmTest({}).info, "exit 3, 2 fail");
 			npm("kill -9 $$");
 			assert.equal(checkNpmTest({}).info, "ended by SIGKILL");
+			npm("while :; do printf '%01000000d' 0; done");
+			assert.equal(
+				checkNpmTest({}).info,
+				"stopped: too much output (more than 64 MiB)",
+			);
+			assert.equal(
+				checkLint({}).hint,
+				"stopped: too much output (more than 64 MiB)",
+			);
 			npm('echo "# pass 5"; echo "# fail 0"');
 			assert.equal(checkNpmTest({}).info, "5 tests passed");
 		} finally {

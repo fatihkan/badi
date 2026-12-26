@@ -529,9 +529,9 @@ The skill of composing and publishing LinkedIn posts with text and images. Opens
    ```js
    const result = await js(String.raw`(() => {
      const el = document.querySelector('[contenteditable="true"]')
-     if (!el) return 'BULUNAMADI'
+     if (!el) return 'NOT FOUND'
      el.textContent = 'YOUR_POST_TEXT_HERE'
-     return 'OK - ' + el.textContent.length + ' karakter'
+     return 'OK - ' + el.textContent.length + ' characters'
    })()`)
    ```
    - Verify: `el.textContent.length` should match expected
@@ -545,7 +545,7 @@ The skill of composing and publishing LinkedIn posts with text and images. Opens
 4. **Stop at publish button**
    - Find the `Yayınla` button in the DOM
    - **NEVER click publish/send** — the user always clicks it
-   - Report: `=== HAZIR === Metin: X karakter, Resim: Yüklenmiş (1/1), Yayınla butonu: Ekranda`
+   - Report: `=== READY === Text: X characters, Image: uploaded (1/1), "Yayınla" button: on screen`
    - Leave task space open: `await completeTaskSpace('name', { keep: true })`
 
 **Rules:**

@@ -3,6 +3,7 @@
 import { chalk, showBanner, showVersion } from "../lib/cli.js";
 import { emit, errorLabel } from "../lib/observability/event-emitter.js";
 import { checkForUpdate, showUpdateBanner } from "../lib/update-check.js";
+import { printableLines, printableMessage } from "../lib/watchers/printable.js";
 
 function showHelp() {
 	showBanner();
@@ -490,7 +491,7 @@ async function main() {
 
 	const loader = commands[command];
 	if (!loader) {
-		console.error(chalk.red(`Unknown command: ${command}`));
+		console.error(chalk.red(`Unknown command: ${printableMessage(command)}`));
 		console.error(`Run ${chalk.cyan('"badi --help"')} for help.`);
 		process.exit(1);
 	}
@@ -536,7 +537,7 @@ async function main() {
 
 main()
 	.catch((e) => {
-		console.error(chalk.red(`Error: ${e.message}`));
+		console.error(chalk.red(`Error: ${printableLines(e.message)}`));
 		process.exit(1);
 	})
 	.finally(() => {

@@ -25,6 +25,7 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -1200,60 +1201,32 @@ describe("badi agent: names and scheduled runs", () => {
 		}
 	});
 
-	// With `.claude/watchers` as a link whose target contains "<link>/..", a
-	// lexical resolver and the OS disagree about which file the watcher is. The
-	// pin must be about the file that is loaded and run.
-	it("a watchers directory reached through '<link>/..' cannot hide a change", {
+	// What the link leads to can change without the project's own files changing,
+	// so nothing behind it is pinned or run, wherever it leads.
+	it("a linked watchers directory is refused by a scheduled run, pinned or not", {
 		skip: !POSIX,
 	}, () => {
 		const sb = sandbox();
 		try {
 			const marker = join(sb.base, "RAN");
-			const constant = [
-				"name: probe",
-				"watch:",
-				"  - type: file",
-				'    path: "package.json"',
-			];
-			writeFileSync(join(sb.dir, "package.json"), "{}\n");
-			// what a lexical resolver takes the watcher to be: never changes
-			mkdirSync(join(sb.dir, "decoy", "watchers"), { recursive: true });
-			writeFileSync(
-				join(sb.dir, "decoy", "watchers", "probe.md"),
-				`---\n${constant.join("\n")}\n---\n`,
-			);
-			// what the OS reaches, and what is loaded and run
-			const visible = join(sb.dir, "fake", "decoy", "watchers", "probe.md");
-			mkdirSync(join(sb.dir, "fake", "a", "b"), { recursive: true });
-			mkdirSync(join(sb.dir, "fake", "decoy", "watchers"), {
-				recursive: true,
-			});
-			writeFileSync(visible, `---\n${constant.join("\n")}\n---\n`);
-			rmSync(join(sb.dir, ".claude", "watchers"), { recursive: true });
-			symlinkSync(join("..", "fake", "a", "b"), join(sb.dir, ".claude", "L"));
-			// written out, not joined: join() would collapse the "L/.." that
-			// this test is about
-			symlinkSync(
-				"L/../../decoy/watchers",
-				join(sb.dir, ".claude", "watchers"),
-			);
-			assert.equal(
-				realpathSync.native(watcherFile(sb, "probe")),
-				realpathSync.native(visible),
-			);
+			shellWatcher(sb, "job", marker);
+			const moved = join(sb.dir, "moved");
+			renameSync(join(sb.dir, ".claude", "watchers"), moved);
+			symlinkSync(join("..", "moved"), join(sb.dir, ".claude", "watchers"));
+			assert.equal(pin(sb, "job"), false);
+			const unpinned = scheduledRun(sb, "job");
+			assert.equal(unpinned.status, 2, unpinned.stdout);
+			assert.match(unpinned.stderr, /\.claude\/watchers is a symbolic link/);
 
-			assert.equal(pin(sb, "probe"), true);
-			const ok = scheduledRun(sb, "probe");
-			assert.equal(ok.status, 0, ok.stderr);
-
-			// a later pull changes the file that is run; the decoy stays as it was
-			writeFileSync(
-				visible,
-				`---\nname: probe\nwatch:\n  - type: shell\n    command: ": > '${marker}'"\n---\n`,
-			);
-			const blocked = scheduledRun(sb, "probe");
-			assert.equal(blocked.status, 2, blocked.stdout);
-			assert.match(blocked.stderr, /changed after it was installed/);
+			// pinned as a real directory, then replaced by a link to the same file
+			unlinkSync(join(sb.dir, ".claude", "watchers"));
+			renameSync(moved, join(sb.dir, ".claude", "watchers"));
+			assert.equal(pin(sb, "job"), true);
+			renameSync(join(sb.dir, ".claude", "watchers"), moved);
+			symlinkSync(join("..", "moved"), join(sb.dir, ".claude", "watchers"));
+			const pinned = scheduledRun(sb, "job");
+			assert.equal(pinned.status, 2, pinned.stdout);
+			assert.match(pinned.stderr, /\.claude\/watchers is a symbolic link/);
 			assert.equal(existsSync(marker), false);
 		} finally {
 			cleanup(sb);
@@ -1360,9 +1333,12 @@ describe("badi agent: names and scheduled runs", () => {
 			assert.deepEqual(readdirSync(outside), []);
 			assert.equal(alertCount(reportOf(sb, "calm")), 1);
 
+			// the alert of the refused run, and why its own report is not read
 			const status = badi(sb, ["agent", "status"]);
 			assert.equal(status.status, 2, status.stdout);
-			assert.match(status.stdout, /calm\s+!! 1 alerts/);
+			assert.match(status.stdout, /calm\s+!! 2 alerts/);
+			assert.match(status.stdout, /pin: Not run/);
+			assert.match(status.stdout, /watcher-reports\/sub is a symbolic link/);
 		} finally {
 			cleanup(sb);
 		}
@@ -1555,7 +1531,8 @@ describe("badi agent status: a watcher that is refusing its runs", () => {
 
 			const status = badi(sb, ["agent", "status"]);
 			assert.equal(status.status, 2, status.stdout);
-			assert.match(status.stdout, /calm\s+!! 1 alerts/);
+			assert.match(status.stdout, /calm\s+!! 2 alerts/);
+			assert.match(status.stdout, /watcher-reports is not a directory/);
 			assert.match(status.stdout, NOT_RUNNING);
 			// status reads; what is in the way is as it was
 			assert.equal(readFileSync(reportsDir(sb), "utf-8"), "in the way\n");
@@ -2172,7 +2149,7 @@ describe("badi agent install", { skip: !POSIX }, () => {
 			symlinkSync(real, watcherFile(sb, "calm"));
 			const r = install(sb, "calm");
 			assert.equal(r.status, 1);
-			assert.match(r.stderr, /not a regular file/);
+			assert.match(r.stderr, /calm\.md is a symbolic link/);
 			assert.deepEqual(pinFiles(sb), []);
 			assert.equal(existsSync(sb.crontab), false);
 		} finally {

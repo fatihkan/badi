@@ -32,8 +32,9 @@ describe("workflows", () => {
 		});
 	}
 
-	it("the templates keep the job token out of the checkout", () => {
+	it("checkouts do not store the job token", () => {
 		for (const file of [
+			".github/workflows/dist-publish.yml",
 			"dist/github-actions/security-review.yml",
 			"_bootstrap/badi-skills/.github/workflows/validate.yml",
 		]) {

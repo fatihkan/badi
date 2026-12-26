@@ -11,6 +11,7 @@
 import { execFileSync, execSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
+	accessSync,
 	closeSync,
 	existsSync,
 	constants as fsConstants,
@@ -77,12 +78,16 @@ let _projectRootCache = null;
 const GIT_MS = 1500;
 const BRANCH_MS = 5000; // for the branch, on which a refusal depends
 
+/** Variables that tell git to look somewhere else than in its directory. */
+const GIT_PLACES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"];
+
 /**
  * Runs git in `dir`. `text` is what it prints, "" when it fails. `silent` says
  * that it gave no answer at all: it ran out of time or was ended by a signal.
- * That is not the same as "not a repository" or "no such branch".
+ * That is not the same as "not a repository" or "no such branch". `failed` says
+ * that it did not end well. `env` changes the environment; undefined removes.
  */
-function runGit(dir, args, timeout) {
+function runGit(dir, args, timeout, env) {
 	try {
 		const text = execFileSync("git", args, {
 			encoding: "utf-8",
@@ -90,10 +95,12 @@ function runGit(dir, args, timeout) {
 			timeout,
 			killSignal: "SIGKILL",
 			...(dir ? { cwd: dir } : {}),
+			...(env ? { env: { ...process.env, ...env } } : {}),
 		});
-		return { text: text.trim(), silent: false };
+		return { text: text.trim(), silent: false, failed: false };
 	} catch (e) {
-		return { text: "", silent: e?.code === "ETIMEDOUT" || Boolean(e?.signal) };
+		const silent = e?.code === "ETIMEDOUT" || Boolean(e?.signal);
+		return { text: "", silent, failed: true };
 	}
 }
 
@@ -123,21 +130,37 @@ function isGitDir(dir) {
 	}
 }
 
+/** Is there an entry with this name? Throws when that cannot be told. */
+function hasEntry(path) {
+	try {
+		lstatSync(path);
+		return true;
+	} catch (e) {
+		if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return false;
+		throw e;
+	}
+}
+
 /**
  * Top level of the repository `dir` is in, found without git: the nearest
  * directory with a `.git`, or "" when there is none. Null when git may see it
- * differently.
+ * differently: in a file or a directory that cannot be entered, and inside
+ * something that has a HEAD but is not a repository to isGitDir() (the
+ * administrative directory of a worktree, a HEAD that is a link).
  */
 function repositoryOnDisk(dir) {
-	if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) return null;
+	if (GIT_PLACES.some((name) => process.env[name])) return null;
 	try {
+		if (!statSync(dir).isDirectory()) return null;
+		accessSync(dir, fsConstants.X_OK);
 		for (let at = realpathSync.native(dir); ; at = dirname(at)) {
 			const git = join(at, ".git");
 			if (isGitDir(git) || isGitDir(at)) return at;
-			if (existsSync(git)) {
+			if (hasEntry(git)) {
 				const link = readRegularFile(git, 4096)?.toString("utf-8");
 				return link?.startsWith("gitdir:") ? at : null;
 			}
+			if (hasEntry(join(at, "HEAD"))) return null;
 			if (dirname(at) === at) return "";
 		}
 	} catch {
@@ -307,6 +330,12 @@ export const isTooMuch = (e) => e instanceof TooMuch || e instanceof RangeError;
 
 export const TOO_MUCH_REASON =
 	"This command is too long or too deeply nested to check. Split it into smaller commands.";
+
+/** What a guard says when it fails itself: it cannot vouch for the command. */
+export function faultReason(e) {
+	const name = /^\w{1,40}$/.test(e?.name) ? e.name : "Error";
+	return `The guard could not check this command because of an internal error (${name}). Ask the user to run it themselves if it is safe.`;
+}
 
 /**
  * Remove heredoc bodies from a command so text inside a commit-message heredoc
@@ -987,6 +1016,13 @@ const isAssignment = (word) =>
 	!word[0].quoted &&
 	/^[A-Za-z_]\w*\+?=/.test(word[0].text);
 
+/** Does an assignment set one of GIT_PLACES? */
+const setsGitPlace = (word) =>
+	GIT_PLACES.includes(/^\w+/.exec(word[0].text)?.[0]);
+
+/** Built-ins after which `NAME=value` in front of them may still hold. */
+const KEEPS_SETTINGS = /^(:|\.|source|eval|export|readonly|set|unset|trap)$/;
+
 /**
  * The first `{…}` in a pattern that has a comma of its own: where it starts and
  * ends, and its commas. One pass, whatever is left open. Null when there is none.
@@ -1172,7 +1208,8 @@ function union(a, b) {
  * given last, and also the ones before when that assignment may be skipped.
  *
  * `ctx` is what a command finds: `state` (working directory and variables, which
- * it may change), `piped` (commands whose output it reads) and `certain` (it
+ * it may change; `exported` has those of GIT_PLACES that programs get to see, and
+ * `unseen` says that it went to a directory that cannot be entered), `piped` (commands whose output it reads) and `certain` (it
  * runs in any case, not only behind `&&`, `||` or in a loop or condition).
  */
 class ShellWalker {
@@ -1196,7 +1233,12 @@ class ShellWalker {
 	apart(ctx) {
 		const { state } = ctx;
 		spend(state.vars.size * 4 + state.dirs.length);
-		const own = { ...state, dirs: [...state.dirs], vars: new Map(state.vars) };
+		const own = {
+			...state,
+			dirs: [...state.dirs],
+			vars: new Map(state.vars),
+			exported: new Set(state.exported),
+		};
 		return { ...ctx, state: own };
 	}
 
@@ -1362,6 +1404,11 @@ class ShellWalker {
 			const gap = array ? FIELD_BREAK : "";
 			values = before.flatMap((b) => values.map((v) => b + gap + v));
 		}
+		if (GIT_PLACES.includes(name)) {
+			if (state.allExport) state.exported.add(name);
+			// It may as well be left without a value.
+			if (!certain && !before.length) values = [...values, UNKNOWN];
+		}
 		if (!certain) values = union(before, values);
 		const long = values.some((v) => v.length > MAX_LENGTH);
 		state.vars.set(
@@ -1371,6 +1418,56 @@ class ShellWalker {
 		if (from.length) {
 			this.origins.set(name, union(this.origins.get(name) ?? [], from));
 		}
+	}
+
+	/** `export GIT_DIR=…`, `export "GIT_DIR=…"`, `declare -x GIT_DIR`. */
+	exportPlaces([program, ...rest], words, { state, certain }) {
+		if (program !== "export" && !rest.some((t) => /^-\w*x/.test(t))) return;
+		const removes = rest.some((t) => /^-\w*n/.test(t));
+		const done = words
+			.filter(isAssignment)
+			.map((w) => /^\w+/.exec(w[0].text)[0]);
+		for (const name of GIT_PLACES) {
+			const given = rest
+				.map((t) => /^(\w+)(?:\+?=(.*))?$/s.exec(t))
+				.filter((m) => m?.[1] === name);
+			if (!given.length) continue;
+			const values = given
+				.filter((m) => m[2] !== undefined)
+				.map((m) => escapePattern(m[2]));
+			if (values.length && !done.includes(name)) state.vars.set(name, values);
+			if (removes && certain) state.exported.delete(name);
+			else state.exported.add(name);
+			if (!certain) {
+				state.vars.set(name, [...(state.vars.get(name) ?? []), UNKNOWN]);
+			}
+		}
+	}
+
+	/** Runs a command with settings of its own: `GIT_DIR=x git commit`. */
+	runWith(places, args, ctx) {
+		if (!places.length) return this.run(args, ctx);
+		const { state } = ctx;
+		const exported = new Set(state.exported);
+		const before = GIT_PLACES.map((name) => [name, state.vars.get(name)]);
+		for (const word of places) {
+			this.assign(word, { state, certain: true }, []);
+			state.exported.add(/^\w+/.exec(word[0].text)[0]);
+		}
+		const cmds = this.run(args, ctx);
+		const stays = KEEPS_SETTINGS.test(shellText(args[0]?.p ?? ""));
+		if (stays) {
+			for (const word of places) {
+				state.vars.set(/^\w+/.exec(word[0].text)[0], [UNKNOWN]);
+			}
+			return cmds;
+		}
+		state.exported = exported;
+		for (const [name, values] of before) {
+			if (values) state.vars.set(name, values);
+			else state.vars.delete(name);
+		}
+		return cmds;
 	}
 
 	simple(node, ctx) {
@@ -1412,8 +1509,12 @@ class ShellWalker {
 			for (const word of node.words) {
 				if (isAssignment(word)) this.assign(word, ctx, subsOf(word));
 			}
+			const texts = args.map((a) => shellText(a.p));
+			this.exportPlaces(texts, node.words, ctx);
 		}
-		return [...nested, ...this.run(args, { ...ctx, redirs })];
+		const places = node.words.length ? node.assigns.filter(setsGitPlace) : [];
+		const cmds = this.runWith(places, args, { ...ctx, redirs });
+		return [...nested, ...cmds];
 	}
 
 	/** One command line after expansion: the program it starts, and theirs. */
@@ -1455,8 +1556,11 @@ class ShellWalker {
 				if (dir !== undefined) {
 					own = this.apart(own);
 					own.state.cwd = resolve(own.state.cwd, dir);
+					if (isClosed(own.state.cwd)) own.state.unseen = true;
 				}
 				const at = next.findIndex((a) => !/^\w+=/.test(shellText(a.p)));
+				const settings = at < 0 ? next : next.slice(0, at);
+				own = this.withSettings(name, texts, settings, own);
 				next = at < 0 ? [] : next.slice(at);
 			}
 			next = next.slice(prefix.skip);
@@ -1489,6 +1593,8 @@ class ShellWalker {
 			args: rest.slice(1),
 			texts: rest.slice(1).map((a) => shellText(a.p)),
 			cwd: own.state.cwd,
+			env: gitPlaces(own.state),
+			unseen: own.state.unseen,
 			redirs: ctx.redirs,
 			upstream: ctx.piped,
 			sudo,
@@ -1499,6 +1605,34 @@ class ShellWalker {
 		this.remember(cmd);
 		cmds.push(...this.effects(cmd, own));
 		return cmds;
+	}
+
+	/** The context `env GIT_DIR=x …`, `env -i …` and `sudo GIT_DIR=x …` make. */
+	withSettings(program, options, settings, ctx) {
+		const given = new Map();
+		for (const arg of settings) {
+			const [, name, value] = /^(\w+)=(.*)$/s.exec(shellText(arg.p)) ?? [];
+			if (!GIT_PLACES.includes(name)) continue;
+			given.set(name, [...(given.get(name) ?? []), escapePattern(value)]);
+		}
+		let removed = [];
+		if (program === "env") {
+			const all = options.some((t) => /^(-[0v]*i|--ignore-env)/.test(t));
+			removed = options.flatMap((t, i) => {
+				const m = /^(?:-[i0v]*u|--unset(?:=|$))(.*)$/s.exec(t);
+				return m ? [m[1] || options[i + 1]] : [];
+			});
+			if (all) removed = GIT_PLACES;
+			removed = removed.filter((name) => GIT_PLACES.includes(name));
+		}
+		if (!given.size && !removed.length) return ctx;
+		const own = this.apart(ctx);
+		for (const name of removed) own.state.exported.delete(name);
+		for (const [name, values] of given) {
+			own.state.vars.set(name, values);
+			own.state.exported.add(name);
+		}
+		return own;
 	}
 
 	/** Keeps the text of `echo … > file` and `cat > file <<EOF`. */
@@ -1564,6 +1698,15 @@ class ShellWalker {
 			state.cwd = state.dirs.pop() ?? state.cwd;
 		} else if (/^(unset|read|mapfile|readarray|getopts)$/.test(name)) {
 			for (const t of texts) if (/^\w+$/.test(t)) state.vars.set(t, [UNKNOWN]);
+			if (name === "unset" && ctx.certain) {
+				for (const t of texts) state.exported.delete(t);
+			}
+		} else if (name === "set") {
+			// `set -a`: what is assigned from here on is exported.
+			texts.forEach((t, i) => {
+				const named = /^[-+]o$/.test(t) && texts[i + 1] === "allexport";
+				if (named || /^[-+]\w*a/.test(t)) state.allExport = t[0] === "-";
+			});
 		} else if (name === "printf" && texts[0] === "-v") {
 			state.vars.set(texts[1], [UNKNOWN]);
 		} else if (name === "eval") {
@@ -1661,6 +1804,10 @@ class ShellWalker {
 		if (push) state.dirs.push(before);
 		state.previous = before;
 		if (isDirectory(next)) state.cwd = next;
+		// From there on nobody knows where a relative path leads.
+		if (isClosed(next)) state.unseen = true;
+		else if (state.cwd === next && isAbsolute(to ?? homeDir()))
+			state.unseen = false;
 	}
 
 	findActions({ args, texts, sudo }, ctx) {
@@ -1685,6 +1832,33 @@ function isDirectory(path) {
 	} catch {
 		return false;
 	}
+}
+
+/** Is it a directory, or something below one, that may not be entered? */
+function isClosed(path) {
+	try {
+		if (statSync(path).isDirectory()) accessSync(path, fsConstants.X_OK);
+		return false;
+	} catch (e) {
+		return e?.code === "EACCES" || e?.code === "EPERM";
+	}
+}
+
+/**
+ * Those of GIT_PLACES that are different for a program started here than for the
+ * hook: the value (UNKNOWN when it cannot be told), or null for one taken away.
+ */
+function gitPlaces({ vars, exported }) {
+	const env = {};
+	for (const name of GIT_PLACES) {
+		if (!exported.has(name)) {
+			if (process.env[name] !== undefined) env[name] = null;
+		} else if (vars.has(name)) {
+			const values = vars.get(name);
+			env[name] = values.length === 1 ? shellText(values[0]) : UNKNOWN;
+		}
+	}
+	return env;
 }
 
 /** Shell commands in the arguments of git: aliases, foreach, filters. */
@@ -1760,52 +1934,96 @@ const homeDir = () => process.env.HOME || homedir();
 /**
  * The programs a command line starts, in order. Each has its `name` (no
  * directory), its `args` as patterns with the commands of their substitutions,
- * the same arguments as plain `texts`, the directory it starts in (`cwd`), its
+ * the same arguments as plain `texts`, the directory it starts in (`cwd`, and
+ * `unseen` when that cannot be told), what it gets of GIT_PLACES (`env`), its
  * redirections, what is piped into it (`upstream`), and whether it runs through
  * sudo or xargs. Throws for a command that is nested too deeply or too long.
  * @param {string} command
  * @param {string} cwd  directory the command starts in
+ * @param {object} env  `env` of the command that starts this one
  */
-export function analyzeCommand(command, cwd) {
+export function analyzeCommand(command, cwd, env = {}) {
 	startClock();
-	const state = { cwd, previous: cwd, dirs: [], vars: new Map() };
+	const given = Object.entries(env).filter(([, value]) => value !== null);
+	const inherited = GIT_PLACES.filter(
+		(name) => process.env[name] !== undefined && env[name] !== null,
+	);
+	const state = {
+		cwd,
+		previous: cwd,
+		dirs: [],
+		vars: new Map(given.map(([name, v]) => [name, [escapePattern(v)]])),
+		exported: new Set([...inherited, ...given.map(([name]) => name)]),
+		allExport: false,
+		unseen: false,
+	};
 	const ctx = { state, piped: [], certain: true };
 	return new ShellWalker().script(String(command), ctx);
 }
 
 const GIT_WITH_VALUE =
-	/^(-c|--namespace|--config-env|--super-prefix|--attr-source|--work-tree)$/;
+	/^(-c|--namespace|--config-env|--super-prefix|--attr-source)$/;
 
 /**
  * Reads a `git` command: the subcommand, its arguments, and the directory it
  * works in after `-C` and `--git-dir`. One that does not exist or cannot be told
  * is ignored: judge the repository at hand rather than guess. `settings` are the
  * `name=value` given with -c. Null for any other program.
+ *
+ * `place` is there when the command itself says where git has to look, with a
+ * variable or an option: what gitAnswer() needs to ask git the same way. `unsure`
+ * says that nobody can tell where it looks.
  */
-export function gitCall({ name, args, texts, cwd }) {
+export function gitCall({ name, args, texts, cwd, env: given, unseen }) {
 	if (name !== "git") return null;
 	let dir = cwd;
+	let at = cwd; // where git runs; --git-dir does not change it
+	let lost = Boolean(unseen);
+	const env = { ...given };
 	let i = 0;
 	const settings = [];
 	for (; i < texts.length && texts[i].startsWith("-"); i++) {
-		spend(dir.length);
-		const given = /^--git-dir=(.*)$/s.exec(texts[i])?.[1];
-		if (given !== undefined) dir = resolve(dir, given);
-		else if (/^(-C|--git-dir)$/.test(texts[i])) {
-			dir = resolve(dir, texts[++i] ?? "");
+		spend(dir.length + 100);
+		const [, long, attached] =
+			/^--(git-dir|work-tree)(?:=(.*))?$/s.exec(texts[i]) ?? [];
+		if (long) {
+			const value = attached ?? texts[++i] ?? "";
+			if (long === "git-dir") dir = resolve(dir, value);
+			env[long === "git-dir" ? "GIT_DIR" : "GIT_WORK_TREE"] = value;
+		} else if (texts[i] === "-C") {
+			const value = texts[++i] ?? "";
+			dir = resolve(dir, value);
+			at = resolve(at, value);
+			if (isAbsolute(value)) lost = false;
+		} else if (texts[i] === "--bare") {
+			// The directory is the repository, unless GIT_DIR says otherwise.
+			const set = env.GIT_DIR ?? (env.GIT_DIR !== null && process.env.GIT_DIR);
+			if (!set) env.GIT_DIR = at;
 		} else if (GIT_WITH_VALUE.test(texts[i])) {
 			if (texts[i] === "-c") settings.push(texts[i + 1] ?? "");
 			i++;
 		}
 	}
+	const values = Object.values(env);
+	const moved = values.length > 0;
+	const known = existsSync(at);
 	return {
 		settings,
 		sub: texts[i] ?? "",
 		args: args.slice(i + 1),
 		texts: texts.slice(i + 1),
 		dir: existsSync(dir) ? dir : cwd,
+		place: moved ? { dir: known ? at : cwd, env } : null,
+		unsure:
+			lost ||
+			isClosed(at) ||
+			(moved && !known) ||
+			values.some((value) => value?.includes(UNKNOWN)),
 	};
 }
+
+/** Where to ask git about a call: as the command does, if it says so itself. */
+const placeOf = ({ dir, place, unsure }) => (place && !unsure ? place : dir);
 
 // An alias under the name of one of these is ignored by git, and most git
 // commands are one of them, so no process has to be started to look.
@@ -1834,9 +2052,9 @@ const GIT_COMMANDS = new Set(
 );
 const MAX_ALIASES = 5; // that lead to one another
 
-/** The alias `name` in the configuration git reads in `dir`, or "". */
-function configuredAlias(dir, name) {
-	const value = askGit(dir, "config", "--get", `alias.${name}`);
+/** The alias `name` in the configuration git reads at `place`, or "". */
+function configuredAlias(place, name) {
+	const value = askGit(place, "config", "--get", `alias.${name}`);
 	return value === NO_ANSWER ? "" : value;
 }
 
@@ -1846,15 +2064,19 @@ function configuredAlias(dir, name) {
  * `written` is false when the alias was not in the command itself.
  */
 export function aliasCommands(call, depth = 0) {
-	const { sub, texts, dir, settings } = call;
+	const { sub, texts, dir, place, settings } = call;
 	if (depth >= MAX_ALIASES || GIT_COMMANDS.has(sub)) return [];
 	if (!/^[A-Za-z0-9][\w.-]*$/.test(sub)) return [];
 	const own = settings.findLast((s) =>
 		s.toLowerCase().startsWith(`alias.${sub.toLowerCase()}=`),
 	);
-	const value = own?.slice(sub.length + 7) ?? configuredAlias(dir, sub);
+	const value =
+		own?.slice(sub.length + 7) ?? configuredAlias(placeOf(call), sub);
 	if (!value) return [];
-	const cmds = expandedAlias(value, texts, dir);
+	// The command behind an alias looks where the alias was told to.
+	const cmds = place
+		? expandedAlias(value, texts, place.dir, place.env)
+		: expandedAlias(value, texts, dir);
 	return cmds.flatMap((cmd) => {
 		const next = gitCall(cmd);
 		if (!next) return [{ cmd, written: own !== undefined }];
@@ -1867,10 +2089,10 @@ export function aliasCommands(call, depth = 0) {
 }
 
 /** The commands of an alias with this value: `!` starts a shell command. */
-export function expandedAlias(value, texts, dir) {
+export function expandedAlias(value, texts, dir, env) {
 	const quoted = texts.map((t) => ` '${t.replaceAll("'", "'\\''")}'`).join("");
 	const text = value.startsWith("!") ? value.slice(1) : `git ${value}`;
-	return analyzeCommand(text + quoted, dir);
+	return analyzeCommand(text + quoted, dir, env);
 }
 
 const repositories = new Map(); // directory -> top level of its repository
@@ -1887,10 +2109,14 @@ export function repositoryOf(dir) {
 }
 
 /**
- * What the guards get from a git that was out of time or ended by a signal. No
- * branch has this name; a guard that needs the answer for a refusal refuses.
+ * What the guards get from a git that was out of time or ended by a signal, and
+ * for a command that works in a place nobody can tell (NO_PLACE). No branch has
+ * these names; a guard that needs the answer for a refusal refuses.
  */
 export const NO_ANSWER = `${UNKNOWN}(git)`;
+export const NO_PLACE = `${UNKNOWN}(place)`;
+export const isUnknownBranch = (name) =>
+	name === NO_ANSWER || name === NO_PLACE;
 
 // The longest each guard can take, of the 30 s it is registered with: 3 s on the
 // clock (MAX_MS, which stands still while git runs), 5 s for all its questions to
@@ -1900,27 +2126,65 @@ const ANSWER_MS = BRANCH_MS / 2;
 let gitTime = BRANCH_MS;
 const answers = new Map();
 
-/** The answer of git for the guards, once per question; or NO_ANSWER. */
-export function gitAnswer(dir, ...args) {
-	const key = JSON.stringify([dir, args]);
+/**
+ * One question to git, asked once. `place` is a directory, or the `place` of a
+ * gitCall(): a directory with the variables the command gives git.
+ */
+const questionOf = (place, args) =>
+	JSON.stringify(
+		typeof place === "string" ? [place, args] : [place.dir, args, place.env],
+	);
+
+function answerOf(place, args) {
+	const key = questionOf(place, args);
 	if (!answers.has(key)) {
+		const { dir, env } = typeof place === "string" ? { dir: place } : place;
+		const changes =
+			env &&
+			Object.fromEntries(
+				Object.entries(env).map(([name, value]) => [name, value ?? undefined]),
+			);
 		const left = Math.floor(gitTime);
 		const limit = args[0] === "branch" ? left : Math.min(left, ANSWER_MS);
 		const started = performance.now();
-		const { text, silent } =
-			limit > 0 ? runGit(dir, args, limit) : { silent: true };
+		const answer =
+			limit > 0
+				? runGit(dir, args, limit, changes)
+				: { text: "", silent: true, failed: true };
 		const took = performance.now() - started;
 		gitTime -= took;
 		if (budget.until) budget.until += took;
-		answers.set(key, silent ? NO_ANSWER : text);
+		answers.set(key, answer);
 	}
 	return answers.get(key);
 }
 
+/** The answer of git for the guards; or NO_ANSWER. */
+export function gitAnswer(place, ...args) {
+	const { text, silent } = answerOf(place, args);
+	return silent ? NO_ANSWER : text;
+}
+
 /** gitAnswer() for the second stage, where it counts as work. */
-export function askGit(dir, ...args) {
-	if (!answers.has(JSON.stringify([dir, args]))) spend(GIT_COST);
-	return gitAnswer(dir, ...args);
+export function askGit(place, ...args) {
+	if (!answers.has(questionOf(place, args))) spend(GIT_COST);
+	return gitAnswer(place, ...args);
+}
+
+/**
+ * The branch in the place a gitCall() names itself. NO_PLACE when git finds no
+ * repository there: an earlier part of the command may still create it.
+ */
+export function branchInPlace({ dir, place }) {
+	const args = ["branch", "--show-current"];
+	// `--git-dir=x/.git` was already asked for as a directory.
+	const named = resolve(place.dir, place.env.GIT_DIR ?? "");
+	if (named === dir && isGitDir(dir) && !existsSync(join(dir, ".git"))) {
+		const branch = askGit(dir, ...args);
+		if (branch) return branch;
+	}
+	const branch = askGit(place, ...args);
+	return answerOf(place, args).failed && branch === "" ? NO_PLACE : branch;
 }
 
 /** Branches no push may delete, overwrite or, for the first three, bypass. */

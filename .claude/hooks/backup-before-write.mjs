@@ -21,9 +21,17 @@ import {
 	existsSync,
 	lstatSync,
 	readdirSync,
+	realpathSync,
 	rmSync,
 } from "node:fs";
-import { basename, join } from "node:path";
+import {
+	basename,
+	dirname,
+	isAbsolute,
+	join,
+	relative,
+	resolve,
+} from "node:path";
 import {
 	ignoreRuntimeDir,
 	linkFreeDir,
@@ -38,19 +46,6 @@ if (!filePath || !existsSync(filePath)) {
 	process.exit(0);
 }
 
-// Paths to skip
-const skipPatterns = [
-	".claude/backups",
-	".test-tmp-",
-	"/tmp/",
-	".claude\\backups",
-	".claude/logs/",
-	".claude\\logs\\",
-];
-if (skipPatterns.some((p) => filePath.includes(p))) {
-	process.exit(0);
-}
-
 // Never copy credential files. A backup is a second plaintext copy that
 // outlives the edit, and the ignore rules written for the original (git,
 // Docker, sync tools) do not cover a differently named .bak.
@@ -61,6 +56,37 @@ if (SECRET_FILE.test(basename(filePath))) {
 }
 
 const root = projectRoot();
+
+/** The path below the project, with `/`; null for a file outside of it. */
+function insideProject(top, file) {
+	const rel = relative(top, file);
+	if (isAbsolute(rel) || /^\.\.([\\/]|$)/.test(rel)) return null;
+	return rel.replaceAll("\\", "/");
+}
+
+/** The path with its links resolved, as it is when that fails. */
+function real(path) {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
+}
+
+// Throwaway files, and what the hooks write themselves, get no backup. Only the
+// path inside the project says so: a project may itself live under /tmp. The
+// root that git gives has no links in it, the path of the file may have some.
+const file = resolve(filePath);
+const inside = [
+	insideProject(root, file),
+	insideProject(real(root), join(real(dirname(file)), basename(file))),
+].filter((path) => path !== null);
+const skipped = /(^|\/)(\.claude\/(backups|logs)|tmp)\/|\.test-tmp-/;
+const looked = inside.length ? inside : [file.replaceAll("\\", "/")];
+if (looked.some((path) => skipped.test(path))) {
+	process.exit(0);
+}
+
 const backupsRoot = join(root, ".claude", "backups");
 
 // One clock reading, local time for both parts: the day directory and the

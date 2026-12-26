@@ -26,9 +26,8 @@ const HOOKS_DIR = resolve(REPO_ROOT, ".claude", "hooks");
 
 // Hook test sandbox lives under REPO_ROOT/.hook-sandbox/ (gitignored).
 // - os.tmpdir() is NOT used: in some environments it is under /tmp; the
-//   completeness-gate + backup-before-write hooks deliberately skip /tmp/ and
-//   .test-tmp- paths (throwaway-file protection) -> gate/backup logic could
-//   never be tested.
+//   completeness-gate hook deliberately skips /tmp/ and .test-tmp- paths
+//   (throwaway-file protection) -> its logic could never be tested.
 // - bare ".test-tmp" is not used: cli.integration.test.js owns it and deletes
 //   it during parallel runs (mkdtemp throws ENOENT).
 // .hook-sandbox matches no skip pattern and is deterministic in all environments.
@@ -771,6 +770,56 @@ describe("hooks-node: backup-before-write", () => {
 		);
 		assert.equal(r.status, 0);
 		assert.ok(!existsSync(join(dir, ".claude", "backups")));
+	});
+
+	it("where the project lives does not matter, only the path inside it", () => {
+		const project = join(dir, "tmp", ".test-tmp-x", "project");
+		for (const name of ["src", "tmp", "lib/tmp", ".claude/logs"]) {
+			mkdirSync(join(project, name), { recursive: true });
+			writeFileSync(join(project, name, "a.js"), name, "utf-8");
+		}
+		writeFileSync(join(project, ".test-tmp-a"), "x", "utf-8");
+		spawnSync("git", ["init", "-q"], { cwd: project, env: hookEnv() });
+		const back = (file_path, cwd = project) => {
+			const input = { tool_input: { file_path } };
+			const r = runHook("backup-before-write", input, { cwd });
+			assert.equal(r.status, 0);
+		};
+		for (const name of [
+			"tmp/a.js",
+			"lib/tmp/a.js",
+			".claude/logs/a.js",
+			".test-tmp-a",
+		]) {
+			back(join(project, name));
+			back(name);
+		}
+		assert.ok(!existsSync(join(project, ".claude", "backups")));
+		back(join(project, "src", "a.js"));
+		assert.equal(backupNames(project).length, 1);
+		// Another project's file under a tmp directory is a throwaway.
+		back(join(project, "src", "a.js"), dir);
+		assert.ok(!existsSync(join(dir, ".claude", "backups")));
+	});
+
+	it("a project reached through a link is backed up as well", {
+		skip: !POSIX && "needs a symbolic link",
+	}, () => {
+		const project = join(dir, "tmp", "project");
+		mkdirSync(join(project, "tmp"), { recursive: true });
+		for (const name of ["a.js", "tmp/b.js"]) {
+			writeFileSync(join(project, name), name, "utf-8");
+		}
+		spawnSync("git", ["init", "-q"], { cwd: project, env: hookEnv() });
+		symlinkSync(project, join(dir, "link"));
+		for (const name of ["a.js", "tmp/b.js"]) {
+			const input = { tool_input: { file_path: join(dir, "link", name) } };
+			runHook("backup-before-write", input, { cwd: project });
+		}
+		assert.deepEqual(
+			backupNames(project).map((name) => name.slice(0, 5)),
+			["a.js."],
+		);
 	});
 
 	// A backup is a second plaintext copy of the file. Credential files are

@@ -405,6 +405,9 @@ describe("the command line", () => {
 		assert.equal(dry.status, 0, dry.out);
 		assert.ok(dry.out.includes(line), dry.out);
 		assert.match(dry.out, /1 skill files would no longer pre-approve/);
+		// What the field means has to be read before the list, not after it.
+		const told = dry.out.indexOf("lists what Claude Code runs without asking");
+		assert.ok(told > 0 && told < dry.out.indexOf(line), dry.out);
 		assert.equal(readFileSync(file, "utf-8"), skill(WIDE));
 
 		const real = badi(root, home, "update", "--harness", "claude");

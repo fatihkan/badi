@@ -134,6 +134,46 @@ async function reasons(hook, commands, cwd, path, hooks) {
 	return Object.fromEntries(commands.map((c, i) => [c, all[i].reason]));
 }
 
+/** Seconds that `count` answers of this git take, one after the other. */
+async function answering(path, count) {
+	const started = performance.now();
+	for (let i = 0; i < count; i++) {
+		const child = spawn(join(path, "git"), ["--version"], { stdio: "ignore" });
+		await new Promise((done) => child.on("close", done));
+	}
+	return (performance.now() - started) / 1000;
+}
+
+/**
+ * The reasons with the slow git, compared with those of the fast one. The guards
+ * give git 5 s and refuse when that is used up. A git that sleeps for 2 s leaves
+ * them enough for two questions, but on a machine under load it may not. So a
+ * command that was refused for that reason is asked again, alone, and in the end
+ * accepted only if this git cannot give two answers in the time right now. Any
+ * other difference counts at once, an allowed command above all.
+ */
+async function sameWhenSlow(t, commands, cwd) {
+	const fast = await reasons("branch-guard", commands, cwd, GIT.fast);
+	const slow = {};
+	for (let i = 0; i < commands.length; i += 5) {
+		const some = commands.slice(i, i + 5);
+		Object.assign(slow, await reasons("branch-guard", some, cwd, GIT.slow));
+	}
+	for (const command of commands) {
+		for (let n = 0; n < 3 && slow[command] !== fast[command]; n++) {
+			if (!NO_ANSWER.test(slow[command])) break;
+			const again = await ask("branch-guard", command, cwd, GIT.slow);
+			slow[command] = again.reason;
+		}
+		if (slow[command] === fast[command]) continue;
+		assert.match(slow[command], NO_ANSWER, command);
+		const seconds = await answering(GIT.slow, 2);
+		assert.ok(seconds > 4.7, `${command}: ${slow[command]}`);
+		t.diagnostic(`too much load to tell: ${command}, ${seconds.toFixed(1)} s`);
+	}
+	return fast;
+}
+
 const NO_ANSWER = /^git did not answer in time.*branch is unknown/;
 
 describe("branch-guard and a git that does not answer at once", {
@@ -165,34 +205,29 @@ describe("branch-guard and a git that does not answer at once", {
 	];
 
 	for (const branch of ["main", "feature", "release"]) {
-		it(`2 s: on ${branch} it decides as with a fast one`, async () => {
-			const fast = await reasons(
-				"branch-guard",
-				COMMANDS,
-				on[branch],
-				GIT.fast,
-			);
-			const slow = await reasons(
-				"branch-guard",
-				COMMANDS,
-				on[branch],
-				GIT.slow,
-			);
-			assert.deepEqual(slow, fast);
+		it(`2 s: on ${branch} it decides as with a fast one`, async (t) => {
+			const fast = await sameWhenSlow(t, COMMANDS, on[branch]);
 			assert.equal(fast["git status"], "");
 			assert.equal(Boolean(fast["git push --force"]), branch !== "feature");
 			assert.equal(Boolean(fast['git commit -m "x"']), branch === "main");
 		});
 	}
 
-	it("2 s: an alias for a forced push is still found", async () => {
-		const { reason } = await ask(
-			"branch-guard",
-			"git pf origin main",
-			on.feature,
-			GIT.slow,
-		);
-		assert.match(reason, /'main' is a protected branch/);
+	it("2 s: an alias for a forced push is still found", async (t) => {
+		// This question gets 2.5 s, which a machine under load may use up.
+		for (let n = 0; n < 4; n++) {
+			const { reason } = await ask(
+				"branch-guard",
+				"git pf origin main",
+				on.feature,
+				GIT.slow,
+			);
+			if (/'main' is a protected branch/.test(reason)) return;
+			assert.equal(reason, "");
+		}
+		const seconds = await answering(GIT.slow, 1);
+		assert.ok(seconds > 2.35, "the alias was not found");
+		t.diagnostic(`too much load to tell: ${seconds.toFixed(1)} s`);
 	});
 
 	const DEPENDS = [
@@ -266,17 +301,15 @@ describe("branch-guard and a git that does not answer at once", {
 		}
 	});
 
-	it("outside a repository, and before the first commit, nothing changes", async () => {
+	it("outside a repository, and before the first commit, nothing changes", async (t) => {
 		const plain = join(SCRATCH, "plain");
 		mkdirSync(plain);
 		const commands = ["git commit -m x", "git push --force", "git push -f"];
-		for (const path of [GIT.fast, GIT.slow]) {
-			assert.deepEqual(await reasons("branch-guard", commands, plain, path), {
-				"git commit -m x": "",
-				"git push --force": "",
-				"git push -f": "",
-			});
-		}
+		assert.deepEqual(await sameWhenSlow(t, commands, plain), {
+			"git commit -m x": "",
+			"git push --force": "",
+			"git push -f": "",
+		});
 		const empty = repository("empty", "main", { commit: false });
 		const { reason } = await ask(
 			"branch-guard",
@@ -315,7 +348,10 @@ describe("guards: a fault beside the decision", { skip }, () => {
 	function hooksWithout(helper) {
 		const dir = join(SCRATCH, `without-${helper}`, ".claude", "hooks");
 		cpSync(HOOKS_DIR, dir, { recursive: true });
-		const start = new RegExp(`^export function ${helper}\\(.*\\) \\{\\n`, "m");
+		const start = new RegExp(
+			`^(?:export )?function ${helper}\\(.*\\) \\{\\n`,
+			"m",
+		);
 		assert.match(UTIL, start);
 		const broken = UTIL.replace(
 			start,
@@ -338,18 +374,14 @@ describe("guards: a fault beside the decision", { skip }, () => {
 		],
 		"branch-guard": ["git push origin +main", 'git "commit" -m x'],
 	};
+	const FAULT =
+		/^The guard could not check this command because of an internal error \(Error\)/;
 	const besides = ["appendLog", "logPath", "incidentLine", "projectRoot"];
-	const counting = ["spend", "startBudget"];
-	for (const helper of [...besides, ...counting]) {
+	for (const helper of besides) {
 		it(`${helper}() fails: the refusals stand`, async () => {
 			const hooks = hooksWithout(helper);
 			for (const hook of ["guard-bash", "branch-guard"]) {
-				const commands = [
-					...FIRST_STAGE[hook],
-					// Without counting there is no second stage.
-					...(besides.includes(helper) ? SECOND_STAGE[hook] : []),
-					"ls",
-				];
+				const commands = [...FIRST_STAGE[hook], ...SECOND_STAGE[hook], "ls"];
 				const whole = await reasons(hook, commands, cwd, GIT.fast);
 				const broken = await reasons(hook, commands, cwd, GIT.fast, hooks);
 				assert.deepEqual(broken, whole, hook);
@@ -358,6 +390,55 @@ describe("guards: a fault beside the decision", { skip }, () => {
 			}
 		});
 	}
+
+	for (const helper of ["spend", "startBudget", "analyzeCommand"]) {
+		it(`${helper}() fails: stage 1 decides, the rest is refused`, async () => {
+			const hooks = hooksWithout(helper);
+			for (const hook of ["guard-bash", "branch-guard"]) {
+				const first = FIRST_STAGE[hook];
+				assert.deepEqual(
+					await reasons(hook, first, cwd, GIT.fast, hooks),
+					await reasons(hook, first, cwd, GIT.fast),
+				);
+				const rest = [...SECOND_STAGE[hook], "ls"];
+				const broken = await reasons(hook, rest, cwd, GIT.fast, hooks);
+				for (const c of rest) assert.match(broken[c], FAULT, `${hook}: ${c}`);
+			}
+		});
+	}
+
+	// What the first stage itself uses.
+	for (const [helper, hook] of [
+		["finder", "guard-bash"],
+		["finder", "branch-guard"],
+		["stripHeredocs", "branch-guard"],
+		["isGitCommit", "branch-guard"],
+		["resolveTargetDir", "branch-guard"],
+		["gitAnswer", "branch-guard"],
+		["runGit", "branch-guard"],
+	]) {
+		it(`${hook}, ${helper}() fails: every refusal stays one`, async () => {
+			const hooks = hooksWithout(helper);
+			const commands = [...FIRST_STAGE[hook], ...SECOND_STAGE[hook]];
+			const broken = await reasons(hook, commands, cwd, GIT.fast, hooks);
+			const reached = commands.filter((c) => FAULT.test(broken[c]));
+			assert.ok(reached.length, "the fault was not reached");
+			assert.deepEqual(
+				commands.filter((c) => !broken[c]),
+				[],
+			);
+		});
+	}
+
+	it("guard-bash: a fault while judging one program is one", async () => {
+		const hooks = hooksWithout("pushPlan");
+		const commands = ["git push", "git push; ls"];
+		const broken = await reasons("guard-bash", commands, cwd, GIT.fast, hooks);
+		for (const c of commands) assert.match(broken[c], FAULT);
+		const worse = "git push; rm -fr /";
+		const { reason } = await ask("guard-bash", worse, cwd, GIT.fast, hooks);
+		assert.match(reason, /^Dangerous command blocked/);
+	});
 });
 
 // Set by a git hook that runs the tests; repositoryOf() is called in here.

@@ -48,8 +48,7 @@ const POSIX = process.platform !== "win32";
 const DAY_MS = 86400 * 1000;
 
 // Projects live under <repo>/.hook-sandbox (gitignored), as in
-// cli.hooks-node.test.js: backup-before-write skips every path with /tmp/ in
-// it, and that is where os.tmpdir() is on Linux.
+// cli.hooks-node.test.js, and not in os.tmpdir(): some hooks skip /tmp.
 const SANDBOX_BASE = join(REPO_ROOT, ".hook-sandbox");
 mkdirSync(SANDBOX_BASE, { recursive: true });
 const SANDBOX = mkdtempSync(join(SANDBOX_BASE, "badi-links-"));

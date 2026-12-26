@@ -59,7 +59,7 @@ elevation:
 
 ## When DESIGN.md is missing
 
-Skill becomes a no-op. Agents fall back to project conventions or invent reasonable defaults — but at the next opportunity, suggest running `badi tasarim init --interactive` to capture decisions.
+Skill becomes a no-op. Agents fall back to project conventions or invent reasonable defaults — but at the next opportunity, suggest running `badi design init` to capture decisions.
 
 ## Validation
 

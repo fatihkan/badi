@@ -93,6 +93,8 @@ describe("npm package contents", () => {
 			/(?:^|\/)\.mcp\.json$/,
 			/(?:^|\/)\.env(?:\.[^/]*)?$/,
 			/(?:^|\/)\.npmrc$/,
+			// npm adds a README of any folder it enters; this one is for releases.
+			/^dist\/(?!github-actions\/)/,
 			/^(?:daily-notes|tests|_bootstrap|\.github|\.test-tmp[^/]*)\//,
 		];
 		const leaked = packed.filter((path) => state.some((re) => re.test(path)));

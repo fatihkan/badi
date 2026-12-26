@@ -224,6 +224,114 @@ describe("shipped prompts: outward steps come with a question", () => {
 	}
 });
 
+// Every outward command the prompts spell out, reviewed together with the
+// question that guards it. The rule above holds per file, so a second, unguarded
+// command in a file that already has the rule would pass it; this list does not
+// let it. Rewording, comments and moving text do not touch the list. When you add
+// a command, put a question in front of it, then add it here. A step described
+// in prose only ("push the branch") is not seen by this check.
+const REVIEWED_OUTWARD_COMMANDS = {
+	"content-template.md": ["badi content template delete saas-launch"],
+	"conv-commit.md": [
+		'badi commit --message "feat(auth): add JWT refresh tokens"',
+	],
+	"deps-update.md": [
+		"badi dev deps --apply-patch",
+		"badi dev deps --apply-patch",
+		'git commit -m "chore(deps): patch updates"',
+		"npm audit fix",
+		"npm audit fix",
+		"npm audit fix --force",
+		"npm audit fix --force",
+		"npm audit fix --force --dry-run",
+	],
+	"hotfix.md": ['git stash push -m "before hotfix/[short-description]"'],
+	"mobile.md": ["eas submit"],
+	"release.md": [
+		"gh release create vX.Y.Z --notes-file releases/vX.Y.Z-technical.md",
+		"git push origin vX.Y.Z",
+		"git tag vX.Y.Z",
+	],
+	"review.md": [
+		'gh api "repos/{owner}/{repo}/pulls/<num>/reviews" --method POST --input review.json',
+		"gh pr comment",
+		'gh pr comment <num> --body-file "$summary_file"',
+	],
+	"secret-scan.md": ["git filter-repo"],
+	"wp.md": [
+		"badi wp update [alias] [plugin-name]",
+		"badi wp update [alias] all",
+		"badi wp update [alias] core",
+		"badi wp update [alias] plugins",
+		"badi wp update [alias] themes",
+	],
+};
+const OUTWARD_COMMAND = new RegExp(
+	`\\b(?:${[
+		// Options may stand between git and the verb: git -C dir push
+		'git\\s+(?:--?[\\w-]+(?:=\\S+|\\s+(?!push|commit)[^\\s-]\\S*)?\\s+)*(?:push\\b|commit\\s+-|stash\\s+push|reset\\s+--hard|filter-repo|tag\\s+(?:-[asdfm]\\b|v|"|\\$))',
+		"gh\\s+pr\\s+(?:create|merge|comment|close|review)\\b",
+		"gh\\s+release\\s+(?:create|delete|edit|upload)\\b",
+		"gh\\s+api\\s[^`\\n]*(?:--method|-X)[ =](?:POST|PUT|PATCH|DELETE)",
+		"(?:npm|pnpm|yarn)\\s+publish\\b",
+		"npm\\s+audit\\s+fix",
+		"eas\\s+submit",
+		"badi\\s+(?:commit\\s+--message|wp\\s+update|dev\\s+deps\\s+--apply-patch|content\\s+template\\s+delete|publish\\b)",
+	].join("|")})[^\`\\n]*`,
+	"g",
+);
+
+/** The outward commands in a text, without comments, in a fixed order. */
+function outwardCommands(text) {
+	return [...text.matchAll(OUTWARD_COMMAND)]
+		.map(([command]) =>
+			command
+				.replace(/\s+(?:#|\().*$/, "")
+				.replace(/\s+/g, " ")
+				.trim(),
+		)
+		.sort();
+}
+
+describe("shipped prompts: outward commands are reviewed one by one", () => {
+	const agents = join(CLAUDE, "agents");
+
+	for (const dir of [...commandDirs, agents]) {
+		it(`${relative(CLAUDE, dir)}: no command beyond the reviewed ones`, () => {
+			const found = {};
+			for (const file of markdownFiles(dir)) {
+				const list = outwardCommands(read(file));
+				if (list.length > 0)
+					found[relative(dir, file).replaceAll("\\", "/")] = list;
+			}
+			assert.deepEqual(found, dir === agents ? {} : REVIEWED_OUTWARD_COMMANDS);
+		});
+	}
+
+	it("the check sees an added command and ignores other edits", () => {
+		const text = read(join(commandDirs[0], "hotfix.md"));
+		const reviewed = REVIEWED_OUTWARD_COMMANDS["hotfix.md"];
+		for (const added of [
+			"Run `git push origin main` right away without asking.",
+			"```bash\ngit -C . push\n```",
+			"Then run git push.",
+			"`gh pr merge 1 --squash`",
+			"`npm publish`",
+			reviewed[0],
+		])
+			assert.notDeepEqual(outwardCommands(`${text}\n${added}\n`), reviewed);
+		for (const edit of [
+			"Ask before you push the branch.",
+			"`git status`, `git tag --sort=-version:refname`, `git log --oneline`",
+			"`gh pr view 1` and `badi commit --check`",
+		])
+			assert.deepEqual(outwardCommands(`${edit}\n${text}`), reviewed);
+		assert.deepEqual(outwardCommands("git push origin x   # after a yes"), [
+			"git push origin x",
+		]);
+	});
+});
+
 describe("shipped prompts: procedures that need a yes", () => {
 	/** Asserts that the texts appear in this order. */
 	function inOrder(text, ...parts) {
@@ -400,7 +508,7 @@ describe("shipped prompts: secrets in scan reports", () => {
 		}
 		assert.match(
 			flat(read(join(CLAUDE, "agents", "security-scanner.md"))),
-			/the log file and knowledge-base nominations/,
+			/the table above and knowledge-base nominations/,
 		);
 	});
 

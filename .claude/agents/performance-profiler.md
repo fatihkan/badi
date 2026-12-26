@@ -45,4 +45,4 @@ Actions in priority order.
 
 ## Boundaries
 - Read-only tools + Bash for benchmark commands only
-- Writes results to .claude/logs/perf-profile.md
+- Never writes files: returns the full report to the caller, who decides whether to save it

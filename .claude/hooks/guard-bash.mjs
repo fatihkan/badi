@@ -37,6 +37,7 @@ import {
 	analyzeCommand,
 	appendLog,
 	expandedAlias,
+	faultReason,
 	gitCall,
 	HARD_RULES,
 	incidentLine,
@@ -99,9 +100,19 @@ const refuseSaved = () =>
 		"This command is potentially dangerous. It downloads a file and runs it in one go. Download it, look at it, and run it with a separate command, or ask the user to run it.",
 	);
 
+/** Nobody has looked at all of the command: too much of it, or a fault here. */
+function refuseUnchecked(e) {
+	if (isTooMuch(e)) block("WARN", "TOO MUCH TO CHECK", TOO_MUCH_REASON);
+	block("WARN", "COULD NOT BE CHECKED", faultReason(e));
+}
+
 // ─── Stage 1: the raw text (the rules are in _util.mjs) ───
-if (HARD_RULES.some((rule) => rule.test(command))) refuseHard();
-if (SOFT_RULES.some((rule) => rule.test(command))) refuseSoft();
+try {
+	if (HARD_RULES.some((rule) => rule.test(command))) refuseHard();
+	if (SOFT_RULES.some((rule) => rule.test(command))) refuseSoft();
+} catch (e) {
+	refuseUnchecked(e);
+}
 
 // ─── Stage 2: the same actions in other spellings ───
 // Only reached by a command that stage 1 let through. No rule here may be used
@@ -217,6 +228,44 @@ const deletesAt = (tests) =>
 				/^(.*\/)?g?(rm|unlink)$/.test(tests[i + 1] ?? "")),
 	);
 
+/** Does a test with this value hold for (nearly) everything there is? */
+function holdsForAll(test, arg) {
+	const value = shellText(arg?.p ?? "");
+	if (onlyGlob(value)) return true;
+	if (/path|wholename/.test(test)) {
+		return value.split("/").every((s) => s === "." || onlyGlob(s));
+	}
+	if (test.endsWith("regex")) return /^(\\?\.\/)?\.[*+]$/.test(value);
+	if (/^-(size|links)$/.test(test)) return /^(\+0\w?|-\d{8,}\w?)$/.test(value);
+	if (test === "-perm") return /^[-+/]0+$/.test(value);
+	if (test.endsWith("time")) return /^-\d{5,}$/.test(value);
+	if (test.endsWith("min")) return /^-\d{8,}$/.test(value);
+	if (/^-newer.t$/.test(test)) return /^(@0|1970\b.*)$/.test(value);
+	if (test !== "-user") return false;
+	// `-user "$USER"`, `-user $(whoami)`
+	return (
+		arg.vars.some((v) => /^(USER|LOGNAME)$/.test(v)) ||
+		arg.subs.some((c) => c.name === "whoami" || c.name === "id")
+	);
+}
+
+/**
+ * For each word of a `find` expression: is it an argument of -exec, and is it in
+ * a group with a `!` in front?
+ */
+function findContext(tests) {
+	const groups = [];
+	let command = false;
+	return tests.map((t, i) => {
+		const context = { command, negated: groups.includes(true) };
+		if (command) command = t !== ";" && t !== "+";
+		else if (/^-(exec|ok)(dir)?$/.test(t)) command = true;
+		else if (t === "(") groups.push(/^(!|-not)$/.test(tests[i - 1] ?? ""));
+		else if (t === ")") groups.pop();
+		return context;
+	});
+}
+
 /**
  * Where a `find` starts: "" for a specific directory, "root" for root or home,
  * "here" for the working directory, its parents or none given. `picks` says that
@@ -237,12 +286,15 @@ function findScope({ args, texts, cwd }) {
 	const either = tests.some((t) => /^(-or?|,)$/.test(t));
 	const end = deletesAt(tests);
 	const before = end < 0 ? tests : tests.slice(0, end);
+	const context = findContext(before);
 	const has = (re, negated = false) =>
 		!either &&
 		before.some((t, k) => {
-			if (!re.test(t)) return false;
-			if (!negated && /^(!|-not)$/.test(before[k - 1] ?? "")) return false;
-			return t === "-empty" || !onlyGlob(before[k + 1] ?? "");
+			if (!re.test(t) || context[k].command) return false;
+			const not = context[k].negated || /^(!|-not)$/.test(before[k - 1] ?? "");
+			if (not && !negated) return false;
+			const value = k + 1 < before.length ? args[i + k + 1] : undefined;
+			return t === "-empty" || !holdsForAll(t, value);
 		});
 	const picks = has(FIND_BY_NAME);
 	// `! -newer x` is how one asks for what is older.
@@ -621,8 +673,13 @@ function isPublicPem(text) {
 	const name = text.replace(/^.*[\\/]/, "");
 	const usual =
 		/^([\w.-]*[.-])?(fullchain|chain|cert|certificate|ca|ca-bundle|ca-cert|public|pub)\.pem$/i;
-	// `key-cert.pem` holds both, as a rule.
-	return usual.test(name) && !/key|\.env/i.test(name);
+	// `key-cert.pem` holds both, as a rule, and so may one kept with the keys. A
+	// `private-ca.pem` is the certificate of a private authority.
+	return (
+		usual.test(name) &&
+		!/key|priv(?!ate-ca\b)|secret|combined|^id_|\.env/i.test(name) &&
+		!/(^|[\\/])(private|secrets?|keys?)[\\/][^\\/]*$/i.test(text)
+	);
 }
 
 /** What isCredentialFile() finds, less what is public and templates. */
@@ -932,7 +989,7 @@ const NPM_WITH_VALUE =
 /** What `npm exec` fetches and runs: `--package` and the first operand. */
 function npmPackages(texts) {
 	const packages = [];
-	for (let i = 1; i < texts.length; i++) {
+	for (let i = 0; i < texts.length; i++) {
 		const t = texts[i];
 		const given = /^(?:-p|--package)(?:=(.*))?$/s.exec(t);
 		if (given) packages.push(given[1] ?? texts[++i] ?? "");
@@ -945,13 +1002,29 @@ function npmPackages(texts) {
 	return packages;
 }
 
+/** `-c 'rimraf dist'`, `--call='…; rm x'` */
+const callsRemove = (texts) =>
+	texts.some((t, i) => {
+		const line = /^(-c|--call)$/.test(texts[i - 1] ?? "")
+			? t
+			: (/^--call=(.*)$/s.exec(t)?.[1] ?? "");
+		return /(?:^|[;&|])\s*(?:[\w./-]*\/)?(?:rm|rimraf)(?:\s|$)/.test(line);
+	});
+
 /** `npx --yes rm`, also as `npm exec --yes`. */
 function runsPackagedRemove(name, texts) {
 	if (!texts.some((t) => /^(-y|--yes(=true)?)$/.test(t))) return false;
 	if (name === "npx")
-		return texts.some((t) => /^([^-].*[-/])?(rm|rimraf)([-@]|$)/.test(t));
-	if (name !== "npm" || !/^(exec|x)$/.test(texts[0])) return false;
-	return npmPackages(texts).some((t) => /^(rm|rimraf)(@.*)?$/.test(t));
+		return (
+			texts.some((t) => /^([^-].*[-/])?(rm|rimraf)([-@]|$)/.test(t)) ||
+			callsRemove(texts)
+		);
+	const sub = texts.findIndex((t) => !t.startsWith("-")); // `npm --yes exec`
+	if (name !== "npm" || !/^(exec|x)$/.test(texts[sub])) return false;
+	const rest = texts.slice(sub + 1);
+	// `rimraf@5`, `npm:rimraf`, `isaacs/rimraf`, `node_modules/.bin/rimraf`
+	const remove = /(^|[/:])(rm|rimraf)([@/].*)?$/;
+	return npmPackages(rest).some((t) => remove.test(t)) || callsRemove(rest);
 }
 
 /**
@@ -984,7 +1057,7 @@ function check(cmd, saved, files) {
 
 let worst = 0;
 let cmds = null;
-let tooMuch = false;
+let failure = null;
 try {
 	startBudget();
 	cmds = analyzeCommand(command, input.cwd || process.cwd());
@@ -997,17 +1070,16 @@ try {
 		} catch (e) {
 			// One program that cannot be judged does not excuse the others.
 			if (isTooMuch(e)) throw e;
+			failure ??= e;
 		}
 	}
 } catch (e) {
-	// It cannot be read: the decision of stage 1 stands. Unless there is just too
-	// much of it, which would be a way to keep this stage from seeing anything.
-	tooMuch = isTooMuch(e);
+	failure = e;
 }
 if (worst === HARD) refuseHard();
 if (worst === SOFT) refuseSoft();
 if (worst === SAVED) refuseSaved();
-if (tooMuch) block("WARN", "TOO MUCH TO CHECK", TOO_MUCH_REASON);
+if (failure) refuseUnchecked(failure);
 
 // ─── LOG WARNINGS (not blocked, but recorded) ───
 const LOG_WARNINGS = [

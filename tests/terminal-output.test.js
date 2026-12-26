@@ -29,9 +29,9 @@ const put = (rel, text) => {
 	mkdirSync(dirname(file), { recursive: true });
 	writeFileSync(file, text);
 };
-const badi = (args, env = {}) =>
+const badi = (args, env = {}, cwd = project) =>
 	spawnSync(process.execPath, [BIN, ...args], {
-		cwd: project,
+		cwd,
 		encoding: "utf-8",
 		timeout: 15000,
 		env: {
@@ -77,7 +77,27 @@ describe("listings escape project text", { skip }, () => {
 		put(`leak${EVIL}.js`, `k = "${"AK"}${"IA"}Z3YXK4R7Q2P5WVTM"`);
 	});
 
+	before(() => {
+		// The name also decides that these are read as a package.
+		put(
+			"package.json",
+			JSON.stringify({ name: `pkg${EVIL}`, version: "1.0.0" }),
+		);
+		put("CHANGELOG.md", "[1.0.1]\n");
+		put(`dist/app${EVIL}.js`, "x");
+		put(".env.example", `NAME${EVIL}=1\n`);
+		put("dist/scoop/badi.json", JSON.stringify({ version: `9${EVIL}` }));
+	});
+
 	for (const [args, shown] of [
+		[["dev", "env-check"], "NAME\\u001b"],
+		[["dev", "bundle"], "app\\u001b"],
+		[["release", "check", "--skip-test", "--skip-lint"], "pkg\\u001b"],
+		[["release", "check", "--skip-test", "--skip-lint"], "version 9\\u001b"],
+		[["plan", "show", `no${EVIL}`], "Invalid slug: no\\u001b"],
+		[["plan", "status", `no${EVIL}`], "Invalid slug: no\\u001b"],
+		[["plan", "approve", `no${EVIL}`], "Invalid slug: no\\u001b"],
+		[[`no${EVIL}`], "Unknown command: no\\u001b"],
 		[["kb", "orphans"], "c\\u001b"],
 		[["kb", "stats"], "d\\u001b"],
 		[["kb", "backlinks", `d${EVIL}.md`], "c\\u001b"],
@@ -108,6 +128,50 @@ describe("listings escape project text", { skip }, () => {
 			assert.ok(out.includes(shown), out);
 		});
 	}
+});
+
+describe("publish --dry-run", { skip }, () => {
+	it("escapes the package name and the message, publish check too", () => {
+		const dir = join(TMP, "release");
+		mkdirSync(dir);
+		writeFileSync(
+			join(dir, "package.json"),
+			JSON.stringify({ name: `pkg${EVIL}`, version: "1.0.0" }),
+		);
+		writeFileSync(join(dir, "CHANGELOG.md"), "[1.0.1]\n");
+		const git = (...args) => {
+			const r = spawnSync(
+				"git",
+				[
+					"-c",
+					"user.name=t",
+					"-c",
+					"user.email=t@example.invalid",
+					"-c",
+					"commit.gpgsign=false",
+					"-c",
+					"core.hooksPath=/dev/null",
+					...args,
+				],
+				{ cwd: dir, encoding: "utf-8" },
+			);
+			assert.equal(r.status, 0, r.stderr);
+		};
+		git("init", "-q");
+		git("add", ".");
+		git("commit", "-q", "-m", "first");
+		const r = badi(["publish", "--dry-run", "-m", `note${EVIL}`], {}, dir);
+		const out = r.stdout + r.stderr;
+		assert.equal(r.status, 0, out);
+		assert.ok(!out.includes("\u001b"), JSON.stringify(out));
+		assert.ok(!out.includes("\u202e"), JSON.stringify(out));
+		assert.ok(out.includes("pkg\\u001b"), out);
+		assert.ok(out.includes("note\\u001b"), out);
+
+		const check = badi(["publish", "check"], {}, dir).stdout;
+		assert.ok(!check.includes("\u001b"), JSON.stringify(check));
+		assert.ok(check.includes("pkg\\u001b"), check);
+	});
 });
 
 describe("a command that throws", { skip }, () => {

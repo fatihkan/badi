@@ -9,9 +9,10 @@ HTTP API endpoint testing. Send GET/POST/PUT/DELETE requests, analyze status + r
   URL and the body, then wait for a clear yes in this conversation. No answer means no.
 - Never write the value of a token, password, cookie or API key into the conversation, a report or
   a file. Pass it from an environment variable (`$TOKEN`), not as text in the command.
-- The CLI prints request headers, response headers and the body as they are. When you report a
-  result, leave out `Authorization`, `Cookie` and `Set-Cookie` values and tokens in the body, or
-  replace them with `[secret hidden]`.
+- The CLI hides the values of request headers that can carry credentials and of `Set-Cookie`. It
+  prints the URL, the other response headers and the body as they are (long ones are cut). When
+  you report a result, leave out `Authorization`, `Cookie` and `Set-Cookie` values and tokens in
+  the URL, a header or the body, or replace them with `[secret hidden]`.
 
 # Procedure
 

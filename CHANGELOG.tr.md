@@ -13,7 +13,9 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
 1. `badi update` calistirin, sonra yeni bir Claude Code oturumu acin. Asagidaki
    hook tarafi duzeltmeleri bir projeye yalnizca bu yolla ulasir; yapilana kadar
    `badi doctor` basarisiz olur. `update` bir symlink adi verirse oraya gercek
-   bir dizin ya da dosya koyup yeniden calistirin.
+   bir dizin ya da dosya koyup yeniden calistirin. Projede zaten bulunan slash
+   komutlari ve ajanlar oldugu gibi kalir; yenilerini `badi update --force`
+   getirir, eskilerin kopyasini saklamaz.
 2. Onayli kalmasi gereken her plan icin `badi plan approve <slug>` komutunu
    yeniden calistirin. Onceki surumle verilen onaylar pending okunur.
 3. Kurulu her watcher icin `badi agent install <name>` komutunu yeniden
@@ -283,6 +285,19 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   kaynagi reddediyor; `badi design lint`, `export` ve `show`,
   `badi outputstyle list` ve `badi content post --template` de projedeki
   linkleri reddediyor. `..` iceren bir sablon adi kabul edilmiyor.
+- **Daha cok komut link uzerinden listelemiyor ve okumuyor.** `badi agent list`,
+  `status`, `run`, `tail` ve `install`; `.claude`, `.claude/watchers` ya da tek
+  bir watcher dosyasinin yerindeki symlink'i reddediyor, arkasindan hicbir sey
+  gostermiyor ve calistirmiyor. `plugin`, `commands`, `content`, `kb`,
+  `ai token`, `ai prompt-test`, `ai memory-diff`, `dev bundle`,
+  `dev docker-lint`, `dev env-check`, `release` ve `publish` linki izlemek
+  yerine adini soyluyor. `badi list` linklenmis skill ve plugin'leri, `badi plan
+  list` ve `status` da linklenmis plan ya da isaret dosyasini adiyla soyluyor ve
+  silinmesi gerektigini belirtiyor. **Davranis degisikligi:** komutun ihtiyac
+  duydugu bir dizin ya da dosya link ise komut 1 ile cikiyor, bilerek
+  linklediginiz bir `.env` icin de; `ai token` linklenmis bir `CLAUDE.md`'yi
+  notla disarida birakiyor; linkin arkasindaki kurulu bir watcher artik
+  zamanlanmis calismiyor.
 - **Skill'ler salt okunur on onayla geliyor.** Bir skill'deki `allowed-tools`,
   skill etkinken Claude Code'un sormadan kullanabilecegi araclari listeler.
   Gonderilen 63 skill'in hepsi artik yalnizca `Read`, `Grep` ve `Glob`
@@ -305,6 +320,16 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   yaklasik bes saniye icinde yanit vermezse `branch-guard` hangi branch'te
   olundugunu bilemiyor; bu yuzden commit'leri, zorla push'lari ve buna bagli
   diger push'lari reddediyor; yeniden deneyin. Diger komutlar geciyor.
+- **`branch-guard` komutun gosterdigi repoyu degerlendiriyor.** `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `--git-dir` ve `--work-tree`'yi izliyor;
+  commit ya da push'u o reponun branch'ine gore de degerlendiriyor. **Davranis
+  degisikligi:** komutun hangi repoda calistigini anlayamadiginda, ornegin
+  girilemeyen bir dizine `cd`'den sonra, commit'leri ve zorla push'lari
+  reddediyor, feature branch'lerde de.
+- **Komut guard'indaki bir ic hata komutu reddediyor.** `guard-bash` ya da
+  `branch-guard` bir komutu kontrol ederken hata alirsa komutu gecirmek yerine
+  reddediyor ve bunu soyluyor. Baslayamayan, sonlandirilan ya da suresi dolan
+  bir guard komutu yine durdurmuyor.
 - **Guard'lar daha cok komutu reddediyor.** **Davranis degisikligi**, yeni
   reddedilenler: kok ya da ev dizininden baslayan, ya da calisma dizininden
   veya bir ust dizinden, silmeden once onu daraltan bir kosul (ad, yol, yas,
@@ -320,7 +345,11 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   push; `git reset --hard` ve `git clean`'in kisaltilmis yazilislari; 777'ye
   esit `chmod` bicimleri ve herkese yazma izni veren her ozyinelemeli `chmod`;
   `sudo sh -c` icindeki `rm`, `chmod` ve `chown`; `npm exec --yes rimraf`,
-  `mke2fs` ve `newfs`. Ornegin `find . -name '*.log' -delete`, indirmeden sonra
+  `mke2fs` ve `newfs`. `-path './*'` ya da `-size +0` gibi her sey icin dogru olan
+  bir kosul `find`'i daraltmis sayilmiyor; adi ya da dizini ozel anahtar
+  dusunduren `.pem` dosyalari (ornegin `private-cert.pem`) kimlik bilgisi
+  dosyasi sayiliyor; `rimraf`, `npm:rimraf` olarak, yol olarak ve
+  `-c 'rimraf ...'` icinde de taniniyor. Ornegin `find . -name '*.log' -delete`, indirmeden sonra
   `python -m json.tool`, public bir anahtari ya da `fullchain.pem` gibi bir
   sertifikayi kopyalamak ve ozel anahtarla oturum acmak hala serbest.
 - **Yeni guard'lar oncekilerle karsilastirildi.** Gelistirme sirasinda komut
@@ -367,8 +396,9 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   `scanned.skipped` ve `scanned.shippedExamples` alanlari yeni.
 - **Projeden ya da plugin'den gelen metin daha cok komutta terminali yeniden
   cizemiyor.** `agent run` / `tail` / `status`, `plugin`, `kb`, `content`,
-  `commands`, `outputstyle`, `ai token`, `ai prompt-test`, `ai review` ve
-  `secret-scan`, kontrol ve bicim karakterlerini gorunur kacis dizisi olarak
+  `commands`, `outputstyle`, `ai token`, `ai prompt-test`, `ai review`,
+  `secret-scan`, `dev env-check`, `dev bundle`, `dev api-test`, `release check`,
+  `publish` ve `plan`, kontrol ve bicim karakterlerini gorunur kacis dizisi olarak
   basiyor. **Davranis degisikligi:** bir watcher komutunun renkli ciktisi
   `\u001b[31m` gibi metin olarak gorunuyor; `badi content open --cat`'te
   zero-width joiner ile birlesen emojiler ayriliyor.
@@ -389,7 +419,9 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   yalnizca flag ile degil, evetten sonra gonderiyor. `/conv-commit`, `/wp`
   (guncellemeler), `/mobile` (yukleme ve yayin), `/api-test` (uzak bir sunucuda
   veri degistirebilen istekler), `/tasks`, `/unstick` ve `/refactor`,
-  makinenizden cikan ya da geri alinamayan adimlardan once soruyor.
+  makinenizden cikan ya da geri alinamayan adimlardan once soruyor. Bu
+  komutlarin zaten bulundugu bir proje yeni surumlerini yalnizca
+  `badi update --force` ile aliyor; eskilerin kopyasi saklanmiyor.
 - **Guvenlik komutlari, ajanlari ve skill'leri sirlari degerleri olmadan
   raporluyor.** Dosyayi, satiri ve turu yaziyorlar; log dosyalarinda, notlarda
   ve pull request yorumlarinda da. `/secret-scan` rotasyonu ve gecmis
@@ -399,6 +431,12 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   `/ai-review`, staged diff gonderilmeden once bir sir taramasi calistiriyor.
   security-check skill'leri `security-report/` dizinini git'te ignore etmeyi
   oneriyor.
+- **API anahtarlari ve baslik degerleri hata mesajlarina girmiyor.**
+  `badi ai review` ve `badi ai translate` API anahtarinin basindaki ve sonundaki
+  bosluklari atiyor, icinde bosluk ya da kontrol karakteri olan anahtari istekten
+  once reddediyor ve anahtari hicbir hatada yazmiyor. `badi dev api-test`, satir
+  sonu iceren bir baslik degerini reddediyor; sunucunun yaniti ya da bir hata bir
+  baslik degerini tekrarlarsa yerine `[hidden]` gosteriyor.
 - **Hook loglari girdi basina tek satir tutuyor, hook'lar takili kalmiyor.**
   Log girdisindeki kontrol karakterleri kacis dizisi olarak gosteriliyor,
   girdiler 2.000 karakterde kesiliyor, yaklasik 1 MB'i asan loglar oturum
@@ -481,7 +519,20 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   duzeltilecegini soyluyor.
 - **`badi update` projeyi korumayan hook'lari adiyla soyluyor.** Sonunda,
   Claude Code ve Qwen Code icin, kaydedilmemis ya da her komutu durduramayan
-  guard'lari ve `disableAllHooks`'u listeliyor. Bu, cikis kodunu degistirmiyor.
+  guard'lari ve `disableAllHooks`'u listeliyor; Qwen Code icin `"enabled": false`
+  ya da `hooks.disabled` ile kapatilan guard'lari da. Bir ayar dosyasinda iki kez
+  gecen anahtari satiriyla soyluyor ve guard'lari gizliyorsa bunu belirtiyor.
+  `badi doctor` da aynisini bildiriyor. Bu, cikis kodunu degistirmiyor.
+- **`badi update` dokunmadigi komut ve ajanlari soyluyor.** Gonderilenlerden
+  farkli olan slash komutlarini ve ajanlari sayiyor, nasil degistirileceklerini
+  yaziyor; `badi doctor` ayni sayiyi gosteriyor.
+- **`badi doctor` daha az yanlis uyari veriyor.** Mutlak yolla kaydedilmis Qwen
+  Code hook'larini kabul ediyor, eksik bir `.cursor/mcp.json` ya da
+  `.gemini/settings.json`'i istege bagli sayiyor ve hook'larin bash
+  gerektirdigini artik soylemiyor. Okuyamadigi bir `settings.json` icin
+  `badi update` onermek yerine dosyayi elle duzeltmenizi istiyor.
+- **`badi agent status --format json`, uyari varken 2 ile cikiyor;** metin bicimi
+  gibi.
 - **Hook timeout'lari saniye olarak yaziliyor.** Claude Code'un okudugu birim bu;
   eski sablonlarda milisaniye degerleri vardi. Guard'lar ve bir aractan once
   calisan diger hook'lar 30, dependency audit 90 saniye aliyor. Qwen Code
@@ -500,7 +551,8 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   parcasi. `init` ve `update` watcher sablonlarini projeye kopyalamiyor;
   `badi agent create --template` bunlari paketten okuyor.
 - **`badi release check` test paketine iki yerine 15 dakika veriyor** ve sure
-  doldugunda bunu soyluyor.
+  doldugunda, ya da testler veya lint cok fazla cikti yazdigi icin
+  durduruldugunda, bunu soyluyor.
 - **`make clean` `package-lock.json`'i koruyor,** `make install` da tam olarak
   kilitli surumleri kuruyor.
 - **Hook dizini onu hangi badi'nin yazdigini kaydediyor.** `badi init` ve
@@ -598,9 +650,30 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   altindaki sabit bir ad yerine badi'nin log dizinine yaziyor.
 - **Okunamayan bir crontab bos sayiliyordu.** `badi agent install` ve
   `uninstall` bu durumda kullanicinin diger girdilerinin yerine gecebiliyordu.
-  Ikisi de artik hicbir seyi degistirmeden duruyor. **Davranis degisikligi:**
-  `uninstall` ve `remove`, bir isin kayitli olup olmadigini anlayamadiginda 1
-  ile cikiyor; `remove` watcher dosyasini yine siliyor.
+  Ikisi de artik crontab'i degistirmeden duruyor. **Davranis degisikligi:**
+  `uninstall` ve `remove`, bir isin kayitli olup olmadigini anlayamadiginda, baska
+  bir zamanlayici temizlenmis olsa da, 1 ile cikiyor ve zamanlayiciyi adiyla
+  soyluyor; `remove` watcher dosyasini yine siliyor. `badi agent list` bu
+  durumda `[not installed]` yerine kaydin bilinmedigini gosteriyor. Gecerli UTF-8
+  olmayan bir crontab baytlarini koruyor; 10 saniye icinde yanit vermeyen bir
+  crontab programi hata olarak bildiriliyor.
+- **Basarisiz bir bellekten cikarma temizlendi diye bildiriliyordu.**
+  `badi agent uninstall`, launchd ya da systemd isi bellekten cikaramadiginda
+  artik uyariyor.
+- **Ulasilamayan bir watcher raporu `agent status`'ta yer almiyordu.** Artik uyari
+  olarak gosteriliyor. `badi agent run`, raporun nereye gidecegini check'lerden
+  once kontrol ediyor ve rapor yazilamadiginda sonuclari yine basiyor.
+- **`/tmp/` altindaki projelerde yedek alinmiyordu.** `backup-before-write`, tam
+  yolunda `/tmp/` gecen her dosyayi atliyordu. Projedeki bir dosya icin artik
+  yalnizca proje icindeki bir `tmp` dizini atlaniyor.
+- **Araclarla uyusmayan prompt'lar.** `security-scanner` ve
+  `performance-profiler` ajanlari, yazamayacaklari bir log dosyasi yerine
+  raporlarini cagirana donduruyor. `/api-test` CLI'nin neyi gizledigini dogru
+  anlatiyor, `content` skill'i Ingilizce raporluyor, `design-tokens` skill'i
+  `badi design init` oneriyor; `project-health` ve `deploy-watchdog`
+  sablonlarindan olusturulan yeni watcher'larin kod bloklari calisiyor.
+- **Yarida kesilen bir calisma ozel calisma dizinini birakabiliyordu.** En az bir
+  saat sonraki bir calisma onu siliyor.
 - **`badi plan list` basibos bir dosyada hata veriyordu.** `.claude/plans/`
   icindeki `README.md` gibi bir dosya komutu dusuruyordu. Plan slug'i olmayan
   adlar atlaniyor ve tek satirda sayiliyor.
@@ -646,11 +719,16 @@ Bu proje [Keep a Changelog](https://keepachangelog.com/tr/1.0.0/) formatini ve [
   `constructor`) watcher durumunu koruyor, watcher dosyasindaki alisilmadik bir
   satir ayirici acik bir hata veriyor, `badi agent status` ve `tail` bir raporun
   yalnizca son 1 MiB'ini okuyor.
-- **Yalnizca Qwen Code kurulu bir proje Claude Code projesi sayiliyordu.** Duz
+- **Baska bir arac icin kurulan proje Claude Code projesi sayiliyordu.** Bu,
+  yalnizca Qwen Code kurulu projelerde ve ornegin bir watcher icin `.claude`
+  dizini olan Cursor, Gemini, Windsurf ya da AGENTS.md projelerinde oluyordu. Duz
   `badi doctor` orada basarisiz oluyor, duz `badi update` Claude Code dosyalari
-  ekliyordu. `CLAUDE.md`, `.claude/knowledge-base.md` ya da
-  `.claude/settings.local.json` yoksa ikisi de artik yalnizca Qwen kurulumuna
-  bakiyor. `--harness claude` hala Claude Code'u seciyor.
+  ekliyordu. Ikisi de artik yalnizca diger kuruluma bakiyor; `CLAUDE.md`,
+  `.claude/CLAUDE.md`, `.claude/settings.local.json` ya da
+  `.claude/settings.json` varsa Claude Code'u da hesaba katiyor (sonuncusu, Qwen
+  Code kurulumunun yaninda yalnizca badi 1.37.0 oncesindense). Bir Qwen Code
+  projesinin Claude Code'u da kullanip kullanmadigi belli degilse ikisi de bunu ve
+  gereken komutu yaziyor. `--harness claude` hala Claude Code'u seciyor.
 - **`badi agent create --dry-run` watcher dosyasini yaziyordu.** Artik dosyayi
   gosteriyor ve hicbir sey yazmiyor.
 - **Kucuk duzeltmeler.** Cok uzun adli dosyalar uzerine yazilmadan once

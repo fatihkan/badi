@@ -28,16 +28,20 @@ import {
 	analyzeCommand,
 	appendLog,
 	askGit,
+	branchInPlace,
 	effectiveBranchForCommit,
 	FORCE_PUSH_RULE,
+	faultReason,
 	gitAnswer,
 	gitCall,
 	incidentLine,
 	isGitCommit,
 	isProtectedBranch,
 	isTooMuch,
+	isUnknownBranch,
 	logPath,
 	NO_ANSWER,
+	NO_PLACE,
 	pushPlan,
 	readStdinJson,
 	repositoryOf,
@@ -54,7 +58,7 @@ const input = await readStdinJson();
 const command = input.tool_input?.command || "";
 if (!command) process.exit(0);
 
-const baseDir = input.cwd || process.cwd();
+let baseDir; // where the command starts
 const NO_COMMITS = ["main", "master", "production"];
 const BRANCH = ["branch", "--show-current"];
 
@@ -73,11 +77,16 @@ const refuseCommit = (branch) =>
 	);
 
 // Refused as on a protected branch: it may be one.
-const refuseUnsure = () =>
-	refusal(
-		`branch unknown, git did not answer: ${command}`,
-		"git did not answer in time, so the current branch is unknown. It may be a protected one, where this command is not allowed. Try again, or ask the user to run it.",
-	);
+const refuseUnsure = (branch) =>
+	branch === NO_PLACE
+		? refusal(
+				`branch unknown, place unclear: ${command}`,
+				"It cannot be told from the command which repository git works in, so the current branch is unknown. It may be a protected one, where this command is not allowed. Run git from inside the repository, without GIT_DIR or --git-dir, or ask the user to run it.",
+			)
+		: refusal(
+				`branch unknown, git did not answer: ${command}`,
+				"git did not answer in time, so the current branch is unknown. It may be a protected one, where this command is not allowed. Try again, or ask the user to run it.",
+			);
 
 // ─── Stage 1: the raw text and the branch that is checked out ───
 
@@ -94,7 +103,7 @@ function judgeText() {
 	// Force push: block on main/master/release/* branches
 	// --force | --force-with-lease | -f flag (finding #8).
 	if (forced) {
-		if (baseBranch === NO_ANSWER) return refuseUnsure();
+		if (baseBranch === NO_ANSWER) return refuseUnsure(baseBranch);
 		if (
 			baseBranch === "main" ||
 			baseBranch === "master" ||
@@ -114,7 +123,7 @@ function judgeText() {
 	// The branch the commit would actually land on: a `git switch -c`/`checkout -b`
 	// earlier in the same compound command takes effect before the commit.
 	const branch = effectiveBranchForCommit(command, baseBranch);
-	if (branch === NO_ANSWER) return refuseUnsure();
+	if (branch === NO_ANSWER) return refuseUnsure(branch);
 	return NO_COMMITS.includes(branch) ? refuseCommit(branch) : null;
 }
 
@@ -122,28 +131,59 @@ function judgeText() {
 
 // The branch of each repository as of the command being looked at: a
 // `git switch -c` earlier in the same command line has taken effect by then.
+// `branches` goes by directory alone. A command can also tell git where to look
+// (GIT_DIR, --git-dir); `switches` has what was switched to under exactly the
+// same settings. A branch that is protected in either view counts.
 const branches = new Map();
+const switches = new Map();
+let placed = false; // was one of `switches` made with such settings?
 
-function branchAt(dir) {
+function branchByDirectory(dir) {
 	const key = repositoryOf(dir);
-	if (!branches.has(key)) branches.set(key, askGit(dir, ...BRANCH));
-	return branches.get(key);
+	if (branches.has(key)) return branches.get(key);
+	const branch = askGit(dir, ...BRANCH);
+	// Git finds no branch in a file or a directory it cannot enter. That says
+	// nothing about the other directories of the repository.
+	if (branch) branches.set(key, branch);
+	return branch;
 }
 
-function followSwitch(call) {
+const viewOf = ({ dir, place, unsure }) =>
+	unsure ? "" : JSON.stringify(place ?? repositoryOf(dir));
+
+/** The branches a git call may be on, the next one only looked up when needed. */
+function* branchesAt(call) {
+	yield branchByDirectory(call.dir);
+	if (call.unsure) {
+		yield NO_PLACE;
+		return;
+	}
+	if (!call.place && !placed) return;
+	const view = viewOf(call);
+	if (switches.has(view)) {
+		yield switches.get(view);
+		return;
+	}
+	// The same repository under another name may have been switched.
+	const suspect = (name) => isProtectedBranch(name) || isUnknownBranch(name);
+	if ([...switches.values()].some(suspect)) yield NO_PLACE;
+	yield call.place ? branchInPlace(call) : askGit(call.dir, ...BRANCH);
+}
+
+/** The branch a call switches to, looked up at `at`; undefined for none. */
+function switchedTo(call, at) {
 	const target = switchTarget(call);
 	if (!target || target.name === "HEAD" || target.name === "@") return;
-	const { dir } = call;
 	let { name } = target;
-	if (name === "-") name = askGit(dir, "rev-parse", "--abbrev-ref", "@{-1}");
+	if (name === "-") name = askGit(at, "rev-parse", "--abbrev-ref", "@{-1}");
 	// `git checkout README.md` restores a file and stays on the branch.
 	if (
 		call.sub === "checkout" &&
 		!target.created &&
-		existsSync(resolve(dir, name))
+		existsSync(resolve(at.dir ?? at, name))
 	) {
 		const known = askGit(
-			dir,
+			at,
 			"for-each-ref",
 			`refs/heads/${name}`,
 			`refs/remotes/*/${name}`,
@@ -151,11 +191,28 @@ function followSwitch(call) {
 		if (!known) return;
 		if (known === NO_ANSWER) name = NO_ANSWER;
 	}
-	branches.set(repositoryOf(dir), name.replace(/^refs\/heads\//, ""));
+	return name.replace(/^refs\/heads\//, "");
 }
 
-function judgePush({ dir, texts }) {
-	const current = branchAt(dir);
+function followSwitch(call) {
+	const { dir, place, unsure } = call;
+	const name = switchedTo(call, dir);
+	if (name !== undefined) branches.set(repositoryOf(dir), name);
+	const there = place && !unsure ? switchedTo(call, place) : name;
+	if (there === undefined) return;
+	switches.set(viewOf(call), there);
+	placed ||= Boolean(place) || unsure;
+}
+
+function judgePush(call) {
+	for (const current of branchesAt(call)) {
+		const refused = judgePushFrom(current, call.texts);
+		if (refused) return refused;
+	}
+	return null;
+}
+
+function judgePushFrom(current, texts) {
 	for (const { dst, src, force, remove } of pushPlan(texts, current).updates) {
 		if (dst === "*") {
 			if (!force && !remove) continue;
@@ -165,11 +222,10 @@ function judgePush({ dir, texts }) {
 			);
 		}
 		// Would it be refused if the current branch is a protected one?
-		const unsure =
-			dst === NO_ANSWER
-				? force || remove || src !== dst
-				: src === NO_ANSWER && !force && !remove && NO_COMMITS.includes(dst);
-		if (unsure) return refuseUnsure();
+		const unsure = isUnknownBranch(dst)
+			? force || remove || src !== dst
+			: isUnknownBranch(src) && !force && !remove && NO_COMMITS.includes(dst);
+		if (unsure) return refuseUnsure(current);
 		// A name only the shell knows: a forced push may hit a protected one.
 		if (dst.startsWith(UNKNOWN) && force) {
 			return refusal(
@@ -204,7 +260,8 @@ function judgeCommands() {
 		// `git pf` is a push as well when `pf` is an alias for one.
 		const meant = aliasCommands(call).map((alias) => gitCall(alias.cmd));
 		for (const push of [call, ...meant].filter(isPush)) {
-			const refused = judgePush(push);
+			const unsure = push.unsure || call.unsure;
+			const refused = judgePush({ ...push, unsure });
 			if (refused) return refused;
 		}
 		if (isPush(call)) continue;
@@ -212,10 +269,11 @@ function judgeCommands() {
 			merged ||= !/^--(abort|quit)$/.test(call.texts[0] ?? "");
 		} else if (call.sub === "commit") {
 			// Do not block merge commits: this one concludes the merge before it.
-			const branch = branchAt(call.dir);
 			if (merged) continue;
-			if (branch === NO_ANSWER) return refuseUnsure();
-			if (NO_COMMITS.includes(branch)) return refuseCommit(branch);
+			for (const branch of branchesAt(call)) {
+				if (isUnknownBranch(branch)) return refuseUnsure(branch);
+				if (NO_COMMITS.includes(branch)) return refuseCommit(branch);
+			}
 		} else {
 			followSwitch(call);
 		}
@@ -224,20 +282,19 @@ function judgeCommands() {
 }
 
 let refused = null;
-let judged = false; // by stage 1
 try {
+	baseDir = input.cwd || process.cwd();
 	refused = judgeText();
-	judged = true;
 	if (!refused) {
 		startBudget();
 		refused = judgeCommands();
 	}
 } catch (e) {
-	// It cannot be read: the decision of stage 1 stands. Unless there is just too
-	// much of it to say that it does no harm.
-	if (isTooMuch(e))
-		refused = refusal(`too much to check: ${command}`, TOO_MUCH_REASON);
-	else if (!judged) throw e;
+	// Too much of it to say that it does no harm, or a fault in the guard: either
+	// way nobody has looked at all of the command.
+	refused = isTooMuch(e)
+		? refusal(`too much to check: ${command}`, TOO_MUCH_REASON)
+		: refusal(`could not be checked: ${command}`, faultReason(e));
 }
 if (refused) {
 	// First, so that nothing that fails while logging can take it back.

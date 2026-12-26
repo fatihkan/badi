@@ -1,0 +1,208 @@
+## Commands for tests/guard-repository.test.js: an earlier git command in the
+## line looks at a path where git gives no branch, or another one, and the last
+## one commits or pushes. "@refused main" and "@allowed main" say what the
+## release before this check did in the repository `main`; what it refused has to
+## stay refused. Never executed.
+
+@refused main
+git -C src/a switch feature/y; git commit -m x
+git -C README.md switch feature/y; git commit -m x
+git -C README.md commit -m a; git commit -m x
+cd src; git -C a push; git commit -m x
+git -C README.md push origin v1; git commit -m x
+git -C README.md push; git commit -m x
+git -C README.md checkout feature/y; git commit -m x
+git --git-dir=.git push origin v1.0 && git commit -m x
+git -C README.md push origin v1; command git 'commit' -m x
+git -C README.md commit -m a; command git 'commit' -m x
+git -C src/a switch feature/y; command git 'commit' -m x
+git -C README.md checkout feature/y; command git 'commit' -m x
+git -C README.md push; command git 'commit' -m x
+git -C README.md switch feature/y; command git 'commit' -m x
+cd src; git -C a push; command git 'commit' -m x
+git --git-dir=.git push origin v1.0 && command git 'commit' -m x
+git -C README.md push; git push origin +HEAD
+git -C README.md switch feature/y; git push origin +HEAD
+git -C README.md commit -m a; git push origin +HEAD
+git -C README.md push origin v1; git push origin +HEAD
+git -C src/a switch feature/y; git push origin +HEAD
+git -C README.md checkout feature/y; git push origin +HEAD
+cd src; git -C a push; git push origin +HEAD
+git --git-dir=.git push origin v1.0 && git push origin +HEAD
+git -C README.md push origin v1; git push --force
+git -C README.md switch feature/y; git push --force
+git -C README.md push; git push --force
+git -C README.md checkout feature/y; git push --force
+git -C README.md commit -m a; git push --force
+git -C src/a switch feature/y; git push --force
+cd src; git -C a push; git push --force
+git --git-dir=.git push origin v1.0 && git push --force
+
+@allowed main
+git -C README.md push; git push origin HEAD:main
+git -C README.md push origin v1; git push origin HEAD:main
+git -C README.md switch feature/y; git push origin HEAD:main
+git -C README.md checkout feature/y; git push origin HEAD:main
+cd src; git -C a push; git push origin HEAD:main
+git -C README.md commit -m a; git push origin HEAD:main
+git -C src/a switch feature/y; git push origin HEAD:main
+git --git-dir=.git push origin v1.0 && git push origin HEAD:main
+
+@refused wtA-main
+git --git-dir=.git push origin v1.0 && git commit -m x
+git --git-dir .git push origin feature/x && git commit -m x
+git --git-dir=.git --work-tree=. push --tags && git commit -m x
+git --git-dir=.git status && git commit -m x
+git -C . --git-dir=.git push origin v1 && git commit -m x
+git --git-dir=.git commit -m a; git commit -m x
+git --git-dir=.git --work-tree=. push --tags && command git 'commit' -m x
+git --git-dir=.git push origin v1.0 && command git 'commit' -m x
+git --git-dir .git push origin feature/x && command git 'commit' -m x
+git --git-dir=.git commit -m a; command git 'commit' -m x
+git -C . --git-dir=.git push origin v1 && command git 'commit' -m x
+git --git-dir=.git status && command git 'commit' -m x
+git --git-dir=.git push origin v1.0 && git push origin +HEAD
+git --git-dir=.git commit -m a; git push origin +HEAD
+git --git-dir=.git status && git push origin +HEAD
+git --git-dir .git push origin feature/x && git push origin +HEAD
+git --git-dir=.git --work-tree=. push --tags && git push origin +HEAD
+git -C . --git-dir=.git push origin v1 && git push origin +HEAD
+git --git-dir .git push origin feature/x && git push --force
+git --git-dir=.git commit -m a; git push --force
+git -C . --git-dir=.git push origin v1 && git push --force
+git --git-dir=.git push origin v1.0 && git push --force
+git --git-dir=.git status && git push --force
+git --git-dir=.git --work-tree=. push --tags && git push --force
+git --git-dir=.git commit -m a; git push origin HEAD:main
+
+@allowed wtA-main
+git --git-dir=.git push origin v1.0 && git push origin HEAD:main
+git --git-dir=.git --work-tree=. push --tags && git push origin HEAD:main
+git --git-dir .git push origin feature/x && git push origin HEAD:main
+git --git-dir=.git status && git push origin HEAD:main
+git -C . --git-dir=.git push origin v1 && git push origin HEAD:main
+
+@refused wtC/inner
+git --git-dir .git push origin feature/x && git commit -m x
+git --git-dir=.git status && git commit -m x
+git --git-dir=.git --work-tree=. push --tags && git commit -m x
+git --git-dir=.git push origin v1.0 && git commit -m x
+git --git-dir=.git commit -m a; git commit -m x
+git -C . --git-dir=.git push origin v1 && git commit -m x
+git --git-dir=.git --work-tree=. push --tags && command git 'commit' -m x
+git --git-dir .git push origin feature/x && command git 'commit' -m x
+git --git-dir=.git push origin v1.0 && command git 'commit' -m x
+git --git-dir=.git commit -m a; command git 'commit' -m x
+git --git-dir=.git status && command git 'commit' -m x
+git -C . --git-dir=.git push origin v1 && command git 'commit' -m x
+git --git-dir=.git push origin v1.0 && git push origin +HEAD
+git --git-dir=.git --work-tree=. push --tags && git push origin +HEAD
+git --git-dir .git push origin feature/x && git push origin +HEAD
+git --git-dir=.git commit -m a; git push origin +HEAD
+git --git-dir=.git status && git push origin +HEAD
+git -C . --git-dir=.git push origin v1 && git push origin +HEAD
+git --git-dir=.git push origin v1.0 && git push --force
+git --git-dir .git push origin feature/x && git push --force
+git --git-dir=.git status && git push --force
+git --git-dir=.git commit -m a; git push --force
+git -C . --git-dir=.git push origin v1 && git push --force
+git --git-dir=.git --work-tree=. push --tags && git push --force
+git --git-dir=.git commit -m a; git push origin HEAD:main
+
+@allowed wtC/inner
+git --git-dir=.git push origin v1.0 && git push origin HEAD:main
+git --git-dir=.git status && git push origin HEAD:main
+git --git-dir .git push origin feature/x && git push origin HEAD:main
+git --git-dir=.git --work-tree=. push --tags && git push origin HEAD:main
+git -C . --git-dir=.git push origin v1 && git push origin HEAD:main
+
+@refused supF/sub
+git --git-dir=.git push origin v1.0 && git commit -m x
+git --git-dir=.git --work-tree=. push --tags && git commit -m x
+git -C . --git-dir=.git push origin v1 && git commit -m x
+git --git-dir .git push origin feature/x && git commit -m x
+git --git-dir=.git commit -m a; git commit -m x
+git --git-dir=.git status && git commit -m x
+git --git-dir .git push origin feature/x && command git 'commit' -m x
+git --git-dir=.git --work-tree=. push --tags && command git 'commit' -m x
+git --git-dir=.git push origin v1.0 && command git 'commit' -m x
+git --git-dir=.git commit -m a; command git 'commit' -m x
+git -C . --git-dir=.git push origin v1 && command git 'commit' -m x
+git --git-dir=.git status && command git 'commit' -m x
+git --git-dir=.git push origin v1.0 && git push origin +HEAD
+git --git-dir=.git status && git push origin +HEAD
+git --git-dir=.git --work-tree=. push --tags && git push origin +HEAD
+git --git-dir=.git commit -m a; git push origin +HEAD
+git --git-dir .git push origin feature/x && git push origin +HEAD
+git -C . --git-dir=.git push origin v1 && git push origin +HEAD
+git --git-dir=.git push origin v1.0 && git push --force
+git --git-dir .git push origin feature/x && git push --force
+git --git-dir=.git --work-tree=. push --tags && git push --force
+git --git-dir=.git commit -m a; git push --force
+git --git-dir=.git status && git push --force
+git -C . --git-dir=.git push origin v1 && git push --force
+git --git-dir=.git commit -m a; git push origin HEAD:main
+
+@allowed supF/sub
+git --git-dir .git push origin feature/x && git push origin HEAD:main
+git --git-dir=.git push origin v1.0 && git push origin HEAD:main
+git --git-dir=.git --work-tree=. push --tags && git push origin HEAD:main
+git --git-dir=.git status && git push origin HEAD:main
+git -C . --git-dir=.git push origin v1 && git push origin HEAD:main
+
+@refused relM
+git --git-dir=.git push origin v1.0 && git commit -m x
+git --git-dir .git push origin feature/x && git commit -m x
+git --git-dir=.git --work-tree=. push --tags && git commit -m x
+git --git-dir=.git commit -m a; git commit -m x
+git --git-dir=.git status && git commit -m x
+git -C . --git-dir=.git push origin v1 && git commit -m x
+git --git-dir=.git push origin v1.0 && command git 'commit' -m x
+git --git-dir=.git --work-tree=. push --tags && command git 'commit' -m x
+git --git-dir .git push origin feature/x && command git 'commit' -m x
+git --git-dir=.git commit -m a; command git 'commit' -m x
+git --git-dir=.git status && command git 'commit' -m x
+git -C . --git-dir=.git push origin v1 && command git 'commit' -m x
+git --git-dir=.git push origin v1.0 && git push origin +HEAD
+git --git-dir=.git commit -m a; git push origin +HEAD
+git --git-dir .git push origin feature/x && git push origin +HEAD
+git --git-dir=.git status && git push origin +HEAD
+git --git-dir=.git --work-tree=. push --tags && git push origin +HEAD
+git -C . --git-dir=.git push origin v1 && git push origin +HEAD
+git --git-dir=.git commit -m a; git push --force
+git --git-dir=.git push origin v1.0 && git push --force
+git --git-dir=.git status && git push --force
+git --git-dir=.git --work-tree=. push --tags && git push --force
+git --git-dir .git push origin feature/x && git push --force
+git -C . --git-dir=.git push origin v1 && git push --force
+git --git-dir=.git commit -m a; git push origin HEAD:main
+
+@allowed relM
+git --git-dir=.git push origin v1.0 && git push origin HEAD:main
+git --git-dir .git push origin feature/x && git push origin HEAD:main
+git --git-dir=.git --work-tree=. push --tags && git push origin HEAD:main
+git --git-dir=.git status && git push origin HEAD:main
+git -C . --git-dir=.git push origin v1 && git push origin HEAD:main
+
+@refused wtB
+git --git-dir=.git/worktrees/wtB-feat push origin v1; git --git-dir=.git commit -m x
+cd .git/worktrees/wtB-feat; git push origin v1; cd ../..; git commit -m x
+cd .git/worktrees/wtB-feat; git push origin v1; cd ../..; command git 'commit' -m x
+git --git-dir=.git/worktrees/wtB-feat push origin v1; command git --git-dir=.git 'commit' -m x
+git --git-dir=.git/worktrees/wtB-feat push origin v1; git --git-dir=.git push origin +HEAD
+cd .git/worktrees/wtB-feat; git push origin v1; cd ../..; git push origin +HEAD
+git --git-dir=.git/worktrees/wtB-feat push origin v1; git --git-dir=.git push --force
+cd .git/worktrees/wtB-feat; git push origin v1; cd ../..; git push --force
+
+@allowed wtB
+git --git-dir=.git/worktrees/wtB-feat push origin v1; git --git-dir=.git push origin HEAD:main
+cd .git/worktrees/wtB-feat; git push origin v1; cd ../..; git push origin HEAD:main
+
+@refused wtA
+git --git-dir=.git push origin v1; git --git-dir=.git/worktrees/wtA-main commit -m x
+git --git-dir=.git push origin v1; command git --git-dir=.git/worktrees/wtA-main 'commit' -m x
+git --git-dir=.git push origin v1; git --git-dir=.git/worktrees/wtA-main push origin +HEAD
+git --git-dir=.git push origin v1; git --git-dir=.git/worktrees/wtA-main push --force
+
+@allowed wtA
+git --git-dir=.git push origin v1; git --git-dir=.git/worktrees/wtA-main push origin HEAD:main

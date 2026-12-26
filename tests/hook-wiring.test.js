@@ -25,11 +25,11 @@ import { dirname, join, relative, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+	guardFindings,
 	HOOK_REWRITES,
 	hookCommand,
 	hookTimeout,
 	isUnanchored,
-	missingGuards,
 	rewriteSettingsText,
 	surveyHooks,
 } from "../lib/harnesses/_hook-wiring.js";
@@ -92,6 +92,10 @@ function badi(s, ...args) {
 const update = (s, ...args) =>
 	badi(s, "update", "--harness", "claude", ...args);
 const doctor = (s) => badi(s, "doctor", "--harness", "claude");
+
+/** guardFindings() for the given settings, without the file names. */
+const findings = (...list) =>
+	guardFindings(list.map((settings) => ({ rel: "settings.json", settings })));
 
 /** A project installed by this badi whose settings.json is then replaced. */
 function installed(settings) {
@@ -895,16 +899,11 @@ describe("which harness a project is taken for", () => {
 		assert.equal(doctor(s).status, 1);
 	});
 
-	it("Claude Code, and both: as before, with a missing CLAUDE.md too", () => {
+	it("Claude Code, and both", () => {
 		assert.deepEqual(ids(place(claude)), ["claude"]);
 		const s = place(claude, qwen);
 		assert.deepEqual(ids(s), ["claude", "qwen"]);
 		assert.equal(badi(s, "doctor").status, 0);
-		rmSync(join(s.project, "CLAUDE.md"));
-		assert.deepEqual(ids(s), ["claude", "qwen"]);
-		const r = badi(s, "doctor");
-		assert.equal(r.status, 1);
-		assert.match(r.out, /XX {2}CLAUDE\.md exists/);
 	});
 
 	it(
@@ -963,13 +962,10 @@ describe("a guard entry that cannot stop a command", () => {
 	}
 
 	it("is not counted as registered; the same fields switched off are fine", () => {
-		assert.equal(missingGuards([withFields({ async: true })]).length, 2);
-		assert.deepEqual(missingGuards([withFields({ async: false })]), []);
-		assert.deepEqual(missingGuards([withFields({ timeout: 1 })]), []);
-		assert.deepEqual(
-			missingGuards([withFields({ async: true }), withFields({})]),
-			[],
-		);
+		const none = { weak: [], unregistered: [] };
+		assert.equal(findings(withFields({ async: true })).weak.length, 2);
+		assert.deepEqual(findings(withFields({ async: false })), none);
+		assert.deepEqual(findings(withFields({ timeout: 1 })), none);
 	});
 
 	it("is found after an old entry was migrated, which keeps the field", () => {
@@ -1195,15 +1191,13 @@ describe("badi doctor", () => {
 
 	it("reads matchers the way Claude Code does", () => {
 		const covers = (matcher) =>
-			missingGuards([
-				{
-					hooks: {
-						PreToolUse: [
-							{ matcher, hooks: [now("guard-bash"), now("branch-guard")] },
-						],
-					},
+			findings({
+				hooks: {
+					PreToolUse: [
+						{ matcher, hooks: [now("guard-bash"), now("branch-guard")] },
+					],
 				},
-			]).length === 0;
+			}).unregistered.length === 0;
 		for (const m of [
 			undefined,
 			"",
@@ -1316,7 +1310,8 @@ describe("badi doctor", () => {
 		const hook = (name) =>
 			command(`node '$CLAUDE_PROJECT_DIR/.claude/hooks/${name}.mjs'`);
 		assert.equal(
-			missingGuards([bash(hook("guard-bash"), hook("branch-guard"))]).length,
+			findings(bash(hook("guard-bash"), hook("branch-guard"))).unregistered
+				.length,
 			2,
 		);
 	});
@@ -1491,5 +1486,477 @@ describe("harness adapters do not write through links", LINKS, () => {
 			assert.ok(existsSync(join(dot, "hooks", "guard-bash.mjs")));
 			assert.ok(existsSync(join(dot, "knowledge-base.md")));
 		}
+	});
+});
+
+// The table in lib/harnesses/_claude-code.js: which files tell Claude Code from
+// the other harnesses.
+describe("Claude Code beside the files of another harness", () => {
+	const ids = (s) =>
+		HARNESSES.filter((h) => h.detect(s.project)).map((h) => h.id);
+	const put = (s, rel, text) => {
+		const path = join(s.project, ...rel.split("/"));
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, text);
+	};
+	const OLD_SETS = Object.entries(TEMPLATES).filter(([v]) => v !== "v1.37.0");
+
+	for (const [version, { text }] of Object.entries(TEMPLATES)) {
+		it(`a Claude Code project of ${version} alone, and with CLAUDE.md beside Qwen Code`, () => {
+			const s = sandbox();
+			put(s, ".claude/settings.json", text);
+			assert.deepEqual(ids(s), ["claude"]);
+			put(s, "CLAUDE.md", "# mine\n");
+			assert.deepEqual(ids(s), ["claude"]);
+			put(s, "QWEN.md", "# mine\n");
+			assert.deepEqual(ids(s), ["claude", "qwen"]);
+		});
+	}
+
+	// The two states a Qwen-only project of 1.37.0 to 1.38.1 can be in: from the
+	// npm package, and from a source checkout, which carried more files along.
+	for (const [what, more] of [
+		["the npm package", []],
+		["a source checkout", ["knowledge-base.md", "memory.md"]],
+	]) {
+		it(`Qwen only, set up with ${what} of 1.38.1: stays that, and update adds no CLAUDE.md`, () => {
+			const s = sandbox();
+			qwen.install({ target: s.project, src: SRC });
+			writeFileSync(s.settings, TEMPLATES["v1.37.0"].text);
+			for (const name of more) put(s, `.claude/${name}`, "# notes\n");
+			assert.deepEqual(ids(s), ["qwen"]);
+			for (const command of ["doctor", "update", "doctor"]) {
+				const r = badi(s, command);
+				assert.equal(r.status, 0, r.out);
+				// The same files could be what is left of a Claude Code project.
+				assert.match(r.out, /Claude Code was left out: nothing shows/);
+				assert.match(r.out, /badi update --harness claude/);
+				assert.doesNotMatch(r.out, /is healthy/);
+			}
+			assert.equal(existsSync(join(s.project, "CLAUDE.md")), false);
+			assert.deepEqual(ids(s), ["qwen"]);
+		});
+	}
+
+	it("Qwen only, set up with this badi: healthy, and no such line", () => {
+		const s = sandbox();
+		qwen.install({ target: s.project, src: SRC });
+		const r = badi(s, "doctor");
+		assert.equal(r.status, 0, r.out);
+		assert.match(r.out, /is healthy/);
+		assert.doesNotMatch(r.out + badi(s, "update").out, /was left out/);
+	});
+
+	for (const [version, { text }] of OLD_SETS) {
+		for (const other of ["QWEN.md", ".qwen/notes.md"]) {
+			it(`settings.json of ${version} beside ${other}, without CLAUDE.md: Claude Code as well`, () => {
+				const s = sandbox();
+				put(s, ".claude/settings.json", text);
+				put(s, other, "# mine\n");
+				assert.deepEqual(ids(s), ["claude", "qwen"]);
+			});
+		}
+	}
+
+	it("such a project: doctor is not healthy, update migrates the old hooks", () => {
+		const s = sandbox();
+		put(s, ".claude/settings.json", LEGACY);
+		put(s, ".claude/hooks/guard-bash.sh", "exit 0\n");
+		put(s, "QWEN.md", "# mine\n");
+		const before = badi(s, "doctor");
+		assert.equal(before.status, 1, before.out);
+		assert.match(before.out, /runs the old guard-bash\.sh/);
+		assert.equal(badi(s, "update").status, 0);
+		assert.equal(
+			readFileSync(s.settings, "utf-8"),
+			rewriteSettingsText(LEGACY).text,
+		);
+		// The old values were the proof; afterwards CLAUDE.md is.
+		assert.deepEqual(ids(s), ["claude", "qwen"]);
+	});
+
+	it("CLAUDE.md kept in .claude/, and settings.local.json, count", () => {
+		for (const rel of [".claude/CLAUDE.md", ".claude/settings.local.json"]) {
+			const s = sandbox();
+			qwen.install({ target: s.project, src: SRC });
+			put(s, rel, "{}");
+			assert.deepEqual(ids(s), ["claude", "qwen"], rel);
+		}
+	});
+
+	it("settings that show nothing for certain are named, not passed over", () => {
+		for (const [text, line] of [
+			["{ nope", /settings\.json is not valid JSON/],
+			['{"permissions":{}}', /holds settings that badi did not write/],
+			[
+				JSON.stringify(bash(command("npm run lint"))),
+				/holds settings that badi did not write/,
+			],
+		]) {
+			const s = sandbox();
+			qwen.install({ target: s.project, src: SRC });
+			writeFileSync(s.settings, text);
+			assert.deepEqual(ids(s), ["qwen"]);
+			for (const command of ["doctor", "update"]) {
+				const r = badi(s, command);
+				assert.match(r.out, line);
+				assert.doesNotMatch(r.out, /is healthy/);
+			}
+			// Asked for one harness, badi does not talk about another.
+			const named = badi(s, "doctor", "--harness", "qwen");
+			assert.doesNotMatch(named.out, /was left out/);
+		}
+	});
+
+	for (const h of [cursor, gemini, windsurf, agents]) {
+		it(`${h.id} only, with a watcher: doctor passes, update adds nothing for Claude Code`, () => {
+			const s = sandbox();
+			h.install({ target: s.project, src: SRC });
+			const made = badi(s, "agent", "create", "my-watch");
+			assert.equal(made.status, 0, made.out);
+			assert.ok(existsSync(join(s.project, ".claude", "watchers")));
+			assert.deepEqual(ids(s), [h.id]);
+			const before = snapshot(s.project);
+			for (const command of ["doctor", "update"]) {
+				const r = badi(s, command);
+				assert.equal(r.status, 0, r.out);
+				assert.doesNotMatch(r.out, /was left out/);
+			}
+			assert.match(badi(s, "doctor").out, /is healthy/);
+			assert.deepEqual(snapshot(s.project), before);
+		});
+
+		it(`${h.id} beside a Claude Code settings.json: both`, () => {
+			const s = sandbox();
+			h.install({ target: s.project, src: SRC });
+			put(s, ".claude/settings.json", SHIPPED_TEXT);
+			assert.deepEqual(ids(s).sort(), ["claude", h.id].sort());
+		});
+	}
+});
+
+describe("a key that is there twice in a current settings file", () => {
+	const doubled = (extra) =>
+		SHIPPED_TEXT.trimEnd().replace(/\}$/, `,\n${extra}}\n`);
+
+	it("update and doctor name the key and its line, and write nothing", () => {
+		const text = doubled('"env": {},\n"env": {"A":"1"}');
+		const s = installed(text);
+		const line = text.split("\n").findLastIndex((l) => l.includes("env")) + 1;
+		for (const run of [update, doctor]) {
+			const r = run(s);
+			assert.equal(r.status, 0, r.out);
+			assert.ok(
+				r.out.includes(
+					`.claude/settings.json holds the same key twice in one object ("env", the second time in line ${line}): only the last one counts`,
+				),
+				r.out,
+			);
+			assert.doesNotMatch(r.out, /is healthy|do not run: a key/);
+		}
+		assert.equal(readFileSync(s.settings, "utf-8"), text);
+	});
+
+	for (const [what, text] of [
+		["hooks", doubled('"hooks": {}')],
+		["PreToolUse", SHIPPED_TEXT.replace(/\}\s*\}\s*$/, ', "PreToolUse": []}}')],
+	]) {
+		it(`a second, empty "${what}" hides the guards: the advice is to merge, not to add`, () => {
+			const s = installed(text);
+			for (const run of [update, doctor]) {
+				const r = run(s);
+				assert.match(
+					r.out,
+					new RegExp(
+						`guard-bash and branch-guard do not run: a key is there twice.*settings\\.json: "${what}" in line \\d+`,
+					),
+				);
+				assert.match(r.out, /fix: merge the two by hand/);
+				assert.doesNotMatch(r.out, /to register it, add/);
+			}
+		});
+	}
+
+	it("settings.local.json and .qwen/settings.json are looked at too", () => {
+		const s = installed();
+		writeFileSync(
+			join(s.project, ".claude", "settings.local.json"),
+			'{"env":{},"env":{}}',
+		);
+		qwen.install({ target: s.project, src: SRC });
+		const file = join(s.project, ".qwen", "settings.json");
+		const own = readFileSync(file, "utf-8");
+		writeFileSync(file, own.trimEnd().replace(/\}$/, ',"hooks":{}}'));
+		for (const command of ["update", "doctor"]) {
+			const r = badi(s, command);
+			assert.equal(r.status, 0, r.out);
+			assert.match(r.out, /settings\.local\.json holds the same key twice/);
+			assert.match(r.out, /\.qwen\/settings\.json holds the same key twice/);
+			assert.match(r.out, /do not run: a key is there twice/);
+			assert.doesNotMatch(r.out, /add this under hooks\.PreToolUse/);
+		}
+	});
+
+	it("many of them are shortened, and a key prints without control characters", () => {
+		const many = Array.from({ length: 30 }, () => '"\\u001b]0;x":1').join();
+		const s = installed(doubled(many));
+		const r = update(s);
+		assert.match(r.out, /and 24 more keys like this/);
+		assert.ok(!r.out.includes("\u001b"));
+	});
+
+	it("in an old file update gives the cause once and no line per entry", () => {
+		const text = `{"env":{},"env":{},${LEGACY.trim().slice(1)}`;
+		const s = installed(text);
+		const r = update(s);
+		assert.equal(r.status, 1, r.out);
+		assert.equal(r.out.match(/same key twice/g).length, 1);
+		assert.match(
+			r.out,
+			/same key twice .*: fix this, then run badi update again/,
+		);
+		assert.doesNotMatch(r.out, /edit it by hand|by hand: |change it to/);
+		assert.match(r.out, /settings\.json: not brought up to date/);
+		assert.equal(readFileSync(s.settings, "utf-8"), text);
+	});
+});
+
+describe("doctor on a settings.json it cannot read", () => {
+	const cases = {
+		"invalid JSON": ["{ nope", /fix: correct it by hand/],
+		"more than 1 MiB": [
+			`${SHIPPED_TEXT}${" ".repeat(1024 * 1024)}`,
+			/fix: make it smaller by hand/,
+		],
+		"a link": [null, /fix: put a regular file there/],
+	};
+	for (const [what, [text, fix]] of Object.entries(cases)) {
+		it(`${what}: by hand, no badi update, and nothing claimed about the guards`, {
+			skip: text === null && LINKS.skip,
+		}, () => {
+			const s = installed(text ?? undefined);
+			if (text === null) {
+				const theirs = join(s.outside, "theirs.json");
+				writeFileSync(theirs, SHIPPED_TEXT);
+				rmSync(s.settings);
+				symlinkSync(theirs, s.settings);
+			}
+			const r = doctor(s);
+			assert.equal(r.status, 1, r.out);
+			assert.match(r.out, fix);
+			assert.match(r.out, /Edit by hand what the fix lines above name/);
+			assert.doesNotMatch(r.out, /badi init --force|badi update {5}/);
+			assert.match(
+				r.out,
+				/not known whether guard-bash and branch-guard are registered/,
+			);
+			assert.doesNotMatch(r.out, /no settings file .* registers/);
+			assert.doesNotMatch(
+				r.out,
+				/OK {2}(hooks are not switched off|hook timeouts|SessionStart)/,
+			);
+		});
+	}
+
+	it("with another problem that update solves, both steps are given", () => {
+		const s = installed("{ nope");
+		rmSync(join(s.project, ".claude", "hooks", "guard-bash.mjs"));
+		const r = doctor(s);
+		assert.match(r.out, /Edit by hand what the fix lines above name/);
+		assert.match(r.out, /Then run: badi update, for the other problems/);
+	});
+});
+
+describe("qwen: hooks that are switched off or not anchored", () => {
+	/** Change .qwen/settings.json of a fresh install. */
+	function changed(change) {
+		const s = sandbox();
+		qwen.install({ target: s.project, src: SRC });
+		const file = join(s.project, ".qwen", "settings.json");
+		const settings = JSON.parse(readFileSync(file, "utf-8"));
+		change(settings, settings.hooks.PreToolUse[0].hooks, s);
+		writeFileSync(file, JSON.stringify(settings));
+		return s;
+	}
+	const both = (s) => [badi(s, "update"), badi(s, "doctor")];
+
+	it("disableAllHooks", () => {
+		const s = changed((settings) => {
+			settings.disableAllHooks = true;
+		});
+		for (const r of both(s)) {
+			assert.equal(r.status, 0, r.out);
+			assert.match(
+				r.out,
+				/\.qwen\/settings\.json sets disableAllHooks: no hook runs/,
+			);
+			assert.doesNotMatch(r.out, /is healthy/);
+		}
+	});
+
+	const KEY = "v1:PreToolUse:run_shell_command:0ae4d415c175df71";
+	for (const [what, change, message] of [
+		[
+			'"enabled": false',
+			(_s, guards) => {
+				guards[0].enabled = false;
+			},
+			/registers guard-bash, but .*"enabled": false switches it off/,
+		],
+		[
+			"a name in hooks.disabled",
+			(settings, guards) => {
+				guards[0].name = "g";
+				settings.hooks.disabled = ["g"];
+			},
+			/registers guard-bash, but .*hooks\.disabled names it/,
+		],
+		[
+			"a key in hooks.disabled",
+			(settings) => {
+				settings.hooks.disabled = [KEY];
+			},
+			/registers guard-bash, but .*which may be this entry/,
+		],
+	]) {
+		it(what, () => {
+			for (const r of both(changed(change))) {
+				assert.equal(r.status, 0, r.out);
+				assert.match(r.out, message);
+			}
+		});
+	}
+
+	it("a hooks.disabled list about other hooks is no finding", () => {
+		const s = changed((settings) => {
+			settings.hooks.disabled = ["x", 5, KEY.replace("Pre", "Post")];
+		});
+		for (const r of both(s)) {
+			assert.doesNotMatch(r.out, /do(es)? not protect/);
+		}
+		assert.match(badi(s, "doctor").out, /is healthy/);
+	});
+
+	it("without the settings file nothing is switched off or doubled", () => {
+		const s = sandbox();
+		const { checks } = qwen.doctor({ target: s.project, src: SRC });
+		for (const label of [/disableAllHooks/, /no key appears twice/]) {
+			assert.equal(checks.find((c) => label.test(c.label)).status, "pass");
+		}
+	});
+
+	it("the project's own absolute path is anchored; a relative one is named", () => {
+		const s = changed((_settings, guards, { project }) => {
+			for (const hook of guards) {
+				hook.command = hook.command.replace("$QWEN_PROJECT_DIR", project);
+			}
+		});
+		assert.match(badi(s, "doctor").out, /is healthy/);
+		const relative = changed((_settings, guards) => {
+			guards[1].command = "node .claude/hooks/branch-guard.mjs";
+		});
+		const r = badi(relative, "doctor");
+		assert.match(
+			r.out,
+			/hooks\.PreToolUse\[0\]\.hooks\[1\] uses a relative path/,
+		);
+		assert.match(r.out, /fix: start the path with "\$QWEN_PROJECT_DIR\/"/);
+	});
+});
+
+describe("commands and agents that differ from the shipped ones", () => {
+	const OLD_PROMPT = "---\nname: old\n---\n";
+	const EDITS = {
+		claude: [
+			".claude/commands/hotfix.md",
+			".claude/commands-vault/hotfix.md",
+			".claude/commands-vault/ship.md",
+			".claude/agents/coach.md",
+		],
+		qwen: [
+			".qwen/commands/hotfix.md",
+			".qwen/commands/badi-clear.md",
+			".qwen/agents/coach.md",
+		],
+		cursor: [".cursor/commands/hotfix.md", ".cursor/commands/ship.md"],
+	};
+	for (const h of [claude, qwen, cursor]) {
+		it(`${h.id}: update counts them, keeps them and names the command; doctor has one line`, () => {
+			const s = sandbox();
+			h.install({ target: s.project, src: SRC });
+			const fresh = badi(s, "update");
+			assert.doesNotMatch(fresh.out, /Not updated:/);
+			for (const rel of EDITS[h.id]) {
+				writeFileSync(join(s.project, ...rel.split("/")), OLD_PROMPT);
+			}
+			const counted =
+				h === cursor ? "2 slash commands" : "2 slash commands and 1 agent";
+			for (const args of [["--dry-run"], []]) {
+				const r = badi(s, "update", ...args);
+				assert.equal(r.status, 0, r.out);
+				assert.ok(
+					r.out.includes(`${h.name}: ${counted} in this project differ`),
+					r.out,
+				);
+				assert.ok(r.out.includes(`badi update --force --harness ${h.id}`));
+				assert.match(r.out, /overwrites your own edits .* saves no copy/);
+				assert.ok(r.out.includes(`For ${h.name} it also replaces .`), r.out);
+				assert.ok(
+					r.out.indexOf("Not updated:") < r.out.indexOf("Update complete!"),
+				);
+			}
+			const d = badi(s, "doctor");
+			assert.equal(d.status, 0, d.out);
+			assert.equal(d.out.split(`${counted} in this project`).length, 2);
+			assert.match(d.out, /is healthy/);
+			for (const rel of EDITS[h.id]) {
+				const path = join(s.project, ...rel.split("/"));
+				assert.equal(readFileSync(path, "utf-8"), OLD_PROMPT, rel);
+			}
+			// What the text says about --force: replaced, and no copy of it kept.
+			const forced = badi(s, "update", "--force");
+			assert.equal(forced.status, 0, forced.out);
+			assert.doesNotMatch(forced.out, /Not updated:/);
+			assert.doesNotMatch(badi(s, "doctor").out, /in this project differ/);
+			const kept = Object.entries(snapshot(s.project)).filter(
+				([, body]) => body === Buffer.from(OLD_PROMPT).toString("base64"),
+			);
+			assert.deepEqual(kept, []);
+		});
+	}
+
+	it("line endings and missing files are no difference", () => {
+		const s = installed();
+		const file = join(s.project, ".claude", "commands", "hotfix.md");
+		const text = readFileSync(file, "utf-8");
+		writeFileSync(file, text.replaceAll("\n", "\r\n"));
+		rmSync(join(s.project, ".claude", "agents", "coach.md"));
+		const { outdatedPrompts } = claude.doctor({ target: s.project, src: SRC });
+		assert.deepEqual(outdatedPrompts, { commands: 0, agents: 0 });
+	});
+});
+
+describe("lines a user has to understand", () => {
+	it("a fresh cursor or gemini project has no unexplained warning", () => {
+		for (const [h, rel] of [
+			[cursor, ".cursor/mcp.json"],
+			[gemini, ".gemini/settings.json"],
+		]) {
+			const s = sandbox();
+			h.install({ target: s.project, src: SRC });
+			// The npm package holds no .mcp.json, so its installs lack this file.
+			const file = join(s.project, ...rel.split("/"));
+			rmSync(file, { force: true });
+			const r = badi(s, "doctor");
+			assert.equal(r.status, 0, r.out);
+			assert.match(r.out, /not there, and not needed/);
+			assert.match(r.out, /is healthy/);
+			writeFileSync(file, "{ nope");
+			assert.equal(badi(s, "doctor").status, 1);
+		}
+	});
+
+	it("doctor does not say that the hooks require bash", () => {
+		assert.doesNotMatch(doctor(installed()).out, /hooks require bash/);
 	});
 });
